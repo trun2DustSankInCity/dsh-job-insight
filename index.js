@@ -10,7 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const name = 'dsh-job-insight';
 
 const SERVICE_ID = 'dsh-job-insight';
-const SERVICE_VERSION = '0.3.1';
+const SERVICE_VERSION = '0.3.2';
 const SERVICE_PROTOCOL = 2;
 const RUNTIME_ROUTE = '/api/job-insight/runtime';
 const PORT_TRIES = 40;
@@ -106,14 +106,20 @@ export function apply(ctx) {
   };
 
   const webServer = ctx.get('webServer');
-  let allowedOrigin = '';
-  if (webServer && typeof webServer.getOrigin === 'function') {
-    try { allowedOrigin = String(webServer.getOrigin() || ''); } catch { allowedOrigin = ''; }
-  }
+  // getOrigin() throws until the web server has finished listening. The plugin
+  // is applied before that point, so resolve the origin lazily when spawning.
+  const getWebServerOrigin = () => {
+    if (!webServer || typeof webServer.getOrigin !== 'function') return '';
+    try { return String(webServer.getOrigin() || '').replace(/\/$/, ''); } catch { return ''; }
+  };
   if (webServer && typeof webServer.register === 'function') {
     ctx.effect(() => webServer.register({
       kind: 'exact',
       path: RUNTIME_ROUTE,
+      // The client fetches this route with a plain same-origin fetch, without
+      // DSH's internal auth headers. It only advertises the loopback service
+      // port/readiness state, so anonymous access is intentional.
+      auth: 'anonymous',
       resource: async () => new Response(JSON.stringify({
         service: SERVICE_ID,
         version: SERVICE_VERSION,
@@ -192,7 +198,7 @@ export function apply(ctx) {
                 CLIENT_DIST: path.join(serviceDir(), 'portal-dist'),
                 JOB_INSIGHT_SERVICE_ID: SERVICE_ID,
                 JOB_INSIGHT_VERSION: SERVICE_VERSION,
-                JOB_INSIGHT_ALLOWED_ORIGIN: allowedOrigin,
+                JOB_INSIGHT_ALLOWED_ORIGIN: getWebServerOrigin(),
                 JOB_INSIGHT_CONTROL_TOKEN: controlToken,
               },
               windowsHide: true,
