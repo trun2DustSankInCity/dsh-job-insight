@@ -120,6 +120,14 @@ scripts/                     隔离测试脚本
 - 内网访问默认关闭；开启后同网段设备可读写数据（无登录），只建议在可信专用网络使用。
 - 发现安全问题请通过 GitHub 仓库的私密安全问题渠道联系，不要在公开 issue 中粘贴简历或数据库内容。
 
+## 联系作者
+
+- 昵称：**成尘沉城**
+- 微信：**TheJesterOfDeath**（添加好友请备注来意，例如“插件反馈”“问题咨询”或“商业授权”）
+- GitHub：[@trun2DustSankInCity](https://github.com/trun2DustSankInCity)
+
+商业授权、合作、问题反馈或安全事项均可通过以上方式联系。涉及简历、数据库、API Key 或其他敏感信息时请先私聊说明，不要发送在公开 issue 中。
+
 ## 致谢与许可
 
 - 许可证：[LICENSE](LICENSE)（PolyForm Noncommercial 1.0.0 + Anthropic/Claude 限制）
