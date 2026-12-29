@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Job insight",
+    "description": "Open Job insight from the left sidebar to view career data, manage and save resumes, filter jobs, track applications, verify listings, and run the setup guide. Data stays in the local job database; the service starts with DSH, and Back to chat in the panel toolbar returns to the DSH conversation."
+  }
+}

@@ -1,0 +1,142 @@
+/* DSH-embedded portal layout. Loaded only when the URL carries ?embed=dsh. */
+html[data-dsh-embed="1"] body {
+  background-attachment: fixed;
+}
+
+/* The DSH native toolbar already carries the product title and back/refresh
+   actions, so the embedded portal only needs one compact navigation row. */
+html[data-dsh-embed="1"] .app-header {
+  display: flex;
+  height: auto;
+  grid-template-columns: none;
+  min-height: 44px;
+  padding: 5px 16px;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  background: rgba(7, 13, 26, 0.94);
+}
+
+html[data-dsh-embed="1"] .app-header .brand {
+  display: none;
+}
+
+html[data-dsh-embed="1"] .top-menu,
+html[data-dsh-embed="1"] .top-menu.el-menu--horizontal {
+  display: flex;
+  flex: 1 1 auto !important;
+  flex-wrap: wrap;
+  min-width: 0;
+  height: auto !important;
+  line-height: normal !important;
+  gap: 0 2px;
+  border-bottom: none !important;
+  overflow: visible;
+  --el-menu-horizontal-height: 32px;
+}
+
+html[data-dsh-embed="1"] .top-menu .el-menu-item {
+  flex: 0 0 auto;
+  height: 32px;
+  line-height: 32px;
+  padding: 0 12px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+html[data-dsh-embed="1"] .header-right {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+html[data-dsh-embed="1"] .theme-picker {
+  gap: 6px;
+  padding: 2px 4px 2px 9px;
+}
+
+html[data-dsh-embed="1"] .theme-picker .theme-label {
+  display: inline;
+  white-space: nowrap;
+}
+
+html[data-dsh-embed="1"] .theme-select {
+  width: 96px !important;
+}
+
+/* Shown only in a top-level ?embed=dsh window opened by the "Open separately"
+   toolbar action; the embedded DSH panel uses its native Setup guide button. */
+html[data-dsh-embed="1"] .dsh-embed-setup {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--panel-border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  background: rgba(10, 20, 38, 0.55);
+}
+
+html[data-dsh-embed="1"] .dsh-embed-setup:hover {
+  color: var(--text);
+  border-color: rgba(96, 165, 250, 0.5);
+}
+
+html[data-dsh-embed="1"] .app-main {
+  max-width: none;
+  padding: 22px 22px 52px;
+}
+
+html[data-dsh-embed="1"] .app-footer {
+  padding: 14px 0 22px;
+}
+
+html[data-dsh-embed="1"] .page-head h1 {
+  font-size: 24px;
+}
+
+html[data-dsh-embed="1"] .chart-box {
+  height: 300px;
+}
+
+html[data-dsh-embed="1"] .chart-box.tall {
+  height: 320px;
+}
+
+@media (max-width: 760px) {
+  html[data-dsh-embed="1"] .app-header {
+    padding: 6px 12px;
+    gap: 4px 8px;
+  }
+
+  html[data-dsh-embed="1"] .header-right {
+    order: 2;
+  }
+
+  html[data-dsh-embed="1"] .top-menu,
+  html[data-dsh-embed="1"] .top-menu.el-menu--horizontal {
+    order: 3;
+    flex: 1 1 100% !important;
+    width: 100%;
+  }
+
+  html[data-dsh-embed="1"] .top-menu .el-menu-item {
+    padding: 0 10px;
+  }
+}
+
+@media (max-width: 700px) {
+  html[data-dsh-embed="1"] .app-main {
+    padding: 18px 14px 40px;
+  }
+
+  html[data-dsh-embed="1"] .app-footer {
+    padding: 12px 14px 20px;
+  }
+
+  html[data-dsh-embed="1"] .theme-select {
+    width: 90px !important;
+  }
+}

@@ -1,0 +1,25 @@
+# Runtime and local-only files
+node_modules/
+*.tgz
+.env
+.env.*
+config.json
+service.log
+service/uploads/
+screenshots/
+*.log
+
+# Local/internal project records (not part of the public repository)
+PLAN.md
+PROGRESS.md
+REPORT.md
+安装到DSH.cmd
+从DSH卸载.cmd
+
+# Build caches / editor files
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

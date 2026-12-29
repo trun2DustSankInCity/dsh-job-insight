@@ -1,0 +1,127 @@
+# 职业洞察 · DSH 插件（dsh-job-insight）
+
+把「职业信息洞察」门户接入 **DeepSeek Harness（DSH）** 的原生左侧栏与主面板：管理简历、查看职业数据总览、筛选职位、跟进投递、人工核验，并可在后台按已保存简历自动获取公开招聘信息。
+
+> 当前目标版本：**DSH 0.4.0-rc.1（Windows）**。本项目是社区插件，不是 DeepSeek 官方产品。
+
+## 许可证先说清楚
+
+本项目采用 **源码可见（source-available）** 授权，**不是 OSI 认可的开源软件**：
+
+- **个人 / 非商业用途：免费使用、修改、分发**，依据 [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0)。
+- **商业用途：不免费**，需要另行取得版权持有人的书面商业授权。
+- **Anthropic / Claude 限制**：禁止 Anthropic PBC 及其关联方、代理方使用，也禁止用于开发、训练、评测或运营 Claude 品牌的产品/模型/服务，或作为 Claude Code 插件、Claude skill、Claude MCP server 等 Anthropic 产品的一部分使用。
+- 完整条款以仓库中的 [LICENSE](LICENSE) 为准；第三方组件仍受各自许可证约束，见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。以上不是法律意见，商业使用前请自行确认合规性。
+
+## 功能
+
+- **原生左侧栏入口**：`sidebar.panellist` 注册「职业洞察」，不是全屏遮罩。
+- **原生主面板**：`main` keyed 槽位打开门户；左侧 DSH 导航与会话列表保持可见，可随时点「返回对话」回到原 DSH 会话。
+- **门户内嵌**：复用现有 Vue3 + Element Plus 门户，内嵌时使用紧凑单行导航并自动换行。
+- **初始化向导**：MongoDB 安装引导、Python 依赖告知、硬件规则推荐本地模型（可选）、内网访问默认关闭、采集范围确认。
+- **职位获取**：根据已保存简历生成搜索计划（DeepSeek 或规则兜底），依次执行官网 Hunter、入库、香港劳工处 `jobs.gov.hk`、向量化。
+- **门禁与安全**：必须存在已保存简历且已确认采集范围；`autoCollect=false` 时不会自动执行；本机服务默认仅监听 `127.0.0.1`，CORS 与写请求来源校验收窄到 DSH 与本机门户来源。
+
+## 环境要求
+
+- Windows 10/11
+- DSH `0.4.0-rc.1`（`engines.dsh: ^0.4.0-rc.1`）
+- Node.js 22+（DSH 桌面端自带运行时可复用；独立运行需要 Node）
+- Python 3.11+（简历 PDF/DOCX 解析、职位采集与向量化）
+  - 依赖包括 `pypdf`、`pymupdf`、`python-docx`、`requests`、`playwright`、`openai`、`pymongo`、`beautifulsoup4`、`chromadb`、`sentence-transformers`
+- MongoDB（本机 `mongodb://127.0.0.1:27017/job_data`；首次可用向导下载安装）
+
+## 安装
+
+### 方式 A：克隆仓库后让 DSH 安装本地目录（推荐）
+
+```powershell
+git clone https://github.com/trun2DustSankInCity/dsh-job-insight.git
+```
+
+在 DSH 插件页选择添加本地插件，指向克隆目录；或使用 DSH CLI（把路径替换为你本机路径）：
+
+```powershell
+dsh plugin --profile desktop add "D:\path\to\dsh-job-insight"
+```
+
+如果系统 PATH 中没有 `dsh`，请使用 DSH 安装目录下的 CLI，例如桌面端自带 CLI 的可执行文件。安装后从 DSH 左侧主导航点击 **职业洞察**。
+
+### 方式 B：使用本地打包文件
+
+```powershell
+npm pack
+dsh plugin --profile desktop add ".\dsh-job-insight-0.3.1.tgz"
+```
+
+离线包也可以直接在 DSH 插件管理器中选择添加本地文件。
+
+## 首次使用
+
+1. 打开左侧 **职业洞察**，点击工具栏 **初始化向导**。
+2. 确认 MongoDB、Python、本地模型（可选）与内网访问设置。内网访问默认关闭。
+3. 在「职业信息获取（后台能力）」卡片确认采集范围；确认后可选择是否开启每日自动获取。
+4. 在「我的简历」上传并**保存**简历；只有已保存到数据库的简历才算数，浏览器草稿不算。
+5. 有已保存简历且已同意采集范围后，后台可在每天 `08:00` 后自动获取（实际检查周期为 10 分钟，仅 DSH/插件服务运行时执行）。
+
+## 职位获取流程
+
+1. **简历门禁**：读取 MongoDB `resumes` 的 `key=default`；`rows` 非空或关键画像字段非空才算已保存。
+2. **搜索计划**：优先调用 DeepSeek 根据画像生成目标岗位、城市与查询词；无 Key 或失败时使用规则计划。
+3. **官网 Hunter**：按查询抓取搜索结果页与职位页面，优先用 DeepSeek 抽取，失败时回退页面正文规则；会过滤验证码、登录页与反爬壳页。
+4. **入库**：规则抽取城市、经验、学历、薪资、公司、正式/实习类型，以 URL 唯一索引 upsert 到 `job_listings`；按内容哈希判断是否需要重新向量化，旧记录保留首次 `crawl_date`。
+5. **香港劳工处**：抓取 `www2.jobs.gov.hk` 公开招聘卡片，按搜索计划方向过滤并直接入库。
+6. **向量化**：本地 `all-MiniLM-L6-v2`（离线缓存）编码职位文本，写入 `%DSH_HOME%/job-insight/workspace/chroma_db` 的 `job_vectors` 集合，并标记 `is_vectorized`。
+
+说明：官网 Hunter 目前基于公开搜索与页面抓取，不保证只命中企业官网；招聘网站的反爬与验证码会影响产出数量。请遵守目标网站的服务条款、robots 规则与适用法律，合理设置频率并自行承担采集合规责任。
+
+## 配置、数据与日志
+
+- 数据：本机 MongoDB `job_data`（职位、标记、简历等）
+- 配置：`%DSH_HOME%\job-insight\config.json`（如 `autoCollect`、`collectionConsent`、`lanAccess`）
+- 服务日志：`%DSH_HOME%\job-insight\service.log`
+- 运行工作区：`%DSH_HOME%\job-insight\workspace`（`search_plan.json`、`raw_jobs.json`、`chroma_db` 等）
+- 服务端口：优先 `8787`，被占用时自动选择 `8788` 等空闲端口；浏览器端通过同源 `/api/job-insight/runtime` 获取实际端口
+- API Key：不在仓库中提供任何 Key；在运行 DSH 的环境中配置 `DEEPSEEK_API_KEY`（可选，用于 AI 计划与抽取；没有时使用规则兜底）
+
+## 测试
+
+测试不会写生产 `job_data`，使用唯一测试库、临时 `DSH_HOME`、临时 Chroma 和随机端口，结束后自动清理。运行测试需要本机 MongoDB、Python 依赖，并会访问外网；离线或依赖缺失时测试会失败，这属于环境问题。
+
+```powershell
+# 夹具隔离测试（夹具 + 真实香港接口 + 真实向量模型）：39 项断言
+node .\scripts\test-collection-isolated.mjs
+
+# 真实外网隔离测试（真实搜索、真实页面、真实香港接口、真实向量模型）：13 项必过 + 1 项外部条件
+node .\scripts\test-collection-real-isolated.mjs
+```
+
+测试覆盖：自动获取关闭不触发、已确认但自动关闭仍可手动运行、同一天保存简历后补跑、失败最多重试一次、官网失败时跳过入库/向量化避免旧文件重入、幂等入库、反爬页过滤、Chroma 计数等。真实外网测试中「官网 Hunter 本轮至少产出 1 条」属于外部条件：招聘站可能返回验证码/登录页，被过滤后合法地得到 0 条，此时该断言记为 `SKIP` 而不算失败；香港接口、入库、向量化、日统计与配置不变等断言仍必须通过。官网 Hunter 的确定性抽取由夹具测试覆盖。
+
+## 目录结构
+
+```text
+index.js / client.js         Host / Client 半侧（端口发现、主面板、工具栏）
+cordis.patch.yml             DSH 组合包 patch
+locale/                      中英文插件标题与描述
+service/index.js             内置 Express 服务
+service/collection.js        调度、门禁、搜索计划与流水线编排
+service/setup.js             初始化协助接口
+service/embed.css/js         DSH 内嵌模式页头与路由桥接
+service/skills/              Python 采集、入库、向量化技能
+service/portal-dist/         编译后的 Vue 门户静态资源
+scripts/                     隔离测试脚本
+```
+
+## 安全与隐私
+
+- 不收集、不上传你的简历或职位库；数据只保存在你的本机。
+- 不包含 API Key、`.env` 或硬编码凭据；所有可选 Key 均在运行时从环境变量读取。
+- 内网访问默认关闭；开启后同网段设备可读写数据（无登录），只建议在可信专用网络使用。
+- 发现安全问题请通过 GitHub 仓库的私密安全问题渠道联系，不要在公开 issue 中粘贴简历或数据库内容。
+
+## 致谢与许可
+
+- 许可证：[LICENSE](LICENSE)（PolyForm Noncommercial 1.0.0 + Anthropic/Claude 限制）
+- 第三方组件：[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+- 本项目不是 DeepSeek 官方插件；DSH 名称仅用于说明兼容目标。
