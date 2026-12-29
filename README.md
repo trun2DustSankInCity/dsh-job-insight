@@ -51,7 +51,7 @@ dsh plugin --profile desktop add "D:\path\to\dsh-job-insight"
 
 ```powershell
 npm pack
-dsh plugin --profile desktop add ".\dsh-job-insight-0.3.1.tgz"
+dsh plugin --profile desktop add ".\dsh-job-insight-0.3.2.tgz"
 ```
 
 离线包也可以直接在 DSH 插件管理器中选择添加本地文件。
