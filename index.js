@@ -8,9 +8,13 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export const name = 'dsh-job-insight';
+// The runtime route and the advertised origin require DSH's web server. On a
+// cold start this plugin can be applied before webServer is available, so wait
+// for it instead of capturing an undefined service at apply time.
+export const inject = ['webServer'];
 
 const SERVICE_ID = 'dsh-job-insight';
-const SERVICE_VERSION = '0.3.2';
+const SERVICE_VERSION = '0.3.3';
 const SERVICE_PROTOCOL = 2;
 const RUNTIME_ROUTE = '/api/job-insight/runtime';
 const PORT_TRIES = 40;

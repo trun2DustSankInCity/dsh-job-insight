@@ -1,6 +1,6 @@
 {
   "name": "dsh-job-insight",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "职业洞察 DSH 插件：在左侧栏打开职业数据总览、简历管理、职位筛选、投递跟进与初始化向导。",
   "license": "SEE LICENSE IN LICENSE",
   "author": "trun2DustSankInCity",
