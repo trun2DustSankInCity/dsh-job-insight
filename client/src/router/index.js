@@ -47,10 +47,18 @@ const router = createRouter({
 });
 
 // 每次默认进入门户（根路径 /）时确认初始化状态：未确认则进入初始化向导，确认过则进入数据总览。
+// 手动打开向导使用 #/setup?from=menu；已确认用户直接访问 #/setup 时回到数据总览，避免旧路由记忆把默认入口送进向导。
 router.beforeEach(async (to) => {
-  if (to.path !== '/') return true;
-  const confirmed = await isSetupConfirmed();
-  if (!confirmed) return { path: '/setup', replace: true };
+  const fromMenu = String(to.query && to.query.from || '') === 'menu';
+  if (to.path === '/') {
+    const confirmed = await isSetupConfirmed();
+    if (!confirmed) return { path: '/setup', replace: true };
+    return true;
+  }
+  if (to.path === '/setup' && !fromMenu) {
+    const confirmed = await isSetupConfirmed();
+    if (confirmed) return { path: '/', replace: true };
+  }
   return true;
 });
 

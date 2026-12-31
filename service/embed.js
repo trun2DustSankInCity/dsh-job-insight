@@ -20,7 +20,7 @@
     if (!right || right.querySelector('.dsh-embed-setup')) return;
     var link = document.createElement('a');
     link.className = 'dsh-embed-setup';
-    link.href = '#/setup';
+    link.href = '#/setup?from=menu';
     link.textContent = '初始化向导';
     link.title = '打开职业洞察初始化向导';
     right.insertBefore(link, right.firstChild);

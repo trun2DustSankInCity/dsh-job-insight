@@ -14,7 +14,7 @@ export const name = 'dsh-job-insight';
 export const inject = ['webServer'];
 
 const SERVICE_ID = 'dsh-job-insight';
-const SERVICE_VERSION = '0.8.1';
+const SERVICE_VERSION = '0.8.2';
 const SERVICE_PROTOCOL = 2;
 const RUNTIME_ROUTE = '/api/job-insight/runtime';
 const PORT_TRIES = 40;
