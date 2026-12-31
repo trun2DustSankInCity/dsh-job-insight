@@ -31,6 +31,15 @@ export function saveConfig(patch) {
   return next;
 }
 
+// 初始化向导的一次性确认状态：新用户未确认前默认进入向导；已确认或旧版本已完成采集确认的用户默认进入数据总览。
+function setupConfirmedState(cfg = getConfig()) {
+  if (cfg.setupConfirmed === true) return { setupConfirmed: true, setupConfirmedAt: cfg.setupConfirmedAt || null, legacy: false };
+  if (cfg.setupConfirmed === undefined && cfg.collectionConsent === true) {
+    return { setupConfirmed: true, setupConfirmedAt: cfg.setupConfirmedAt || null, legacy: true };
+  }
+  return { setupConfirmed: false, setupConfirmedAt: cfg.setupConfirmedAt || null, legacy: false };
+}
+
 function tcpProbe(port, host = '127.0.0.1', timeoutMs = 900) {
   return new Promise((resolve) => {
     const socket = net.connect({ port, host });
@@ -323,12 +332,26 @@ function localModelStatus() {
 }
 
 export function registerSetupRoutes(app) {
+  app.get('/api/setup/state', (req, res) => {
+    try {
+      const state = setupConfirmedState(getConfig());
+      res.json({ ok: true, ...state });
+    } catch (e) { res.status(500).json({ error: 'setup_state_failed', message: e.message }); }
+  });
+  app.post('/api/setup/confirm', (req, res) => {
+    try {
+      const now = new Date().toISOString();
+      const saved = saveConfig({ setupConfirmed: true, setupConfirmedAt: now });
+      res.json({ ok: true, setupConfirmed: true, setupConfirmedAt: saved.setupConfirmedAt || now, legacy: false });
+    } catch (e) { res.status(500).json({ error: 'setup_confirm_failed', message: e.message }); }
+  });
   app.get('/api/setup/status', async (req, res) => {
     try {
       const cfg = getConfig();
+      const confirmed = setupConfirmedState(cfg);
       const running = await tcpProbe(MONGO_PORT);
       const exe = findMongodExe();
-      res.json({ ok: true, mongodb: { ready: running, port: MONGO_PORT, uri: MONGO_URI, exe: exe || cfg.mongoExe || '', dataDir: cfg.mongoDir || '', version: cfg.mongoVersion || '', download: { version: MONGO_VERSION, url: MONGO_ZIP_URL, sizeMB: 773 } }, python: getPythonInfo(), configPath: configPath() });
+      res.json({ ok: true, ...confirmed, mongodb: { ready: running, port: MONGO_PORT, uri: MONGO_URI, exe: exe || cfg.mongoExe || '', dataDir: cfg.mongoDir || '', version: cfg.mongoVersion || '', download: { version: MONGO_VERSION, url: MONGO_ZIP_URL, sizeMB: 773 } }, python: getPythonInfo(), configPath: configPath() });
     } catch (e) { res.status(500).json({ error: 'setup_status_failed', message: e.message }); }
   });
   app.get('/api/setup/hardware', (req, res) => {

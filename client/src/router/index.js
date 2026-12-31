@@ -14,6 +14,7 @@ import AcademyCourseDetail from '../views/academy/AcademyCourseDetail.vue';
 import AcademyPractice from '../views/academy/AcademyPractice.vue';
 import AcademyLibrary from '../views/academy/AcademyLibrary.vue';
 import AcademyReports from '../views/academy/AcademyReports.vue';
+import { isSetupConfirmed } from '../setupGate';
 
 const routes = [
   { path: '/', name: 'dashboard', component: Dashboard },
@@ -39,8 +40,18 @@ const routes = [
   { path: '/:pathMatch(.*)*', redirect: '/' },
 ];
 
-export default createRouter({
+const router = createRouter({
   history: createWebHashHistory(),
   routes,
   scrollBehavior() { return { top: 0 }; },
 });
+
+// 每次默认进入门户（根路径 /）时确认初始化状态：未确认则进入初始化向导，确认过则进入数据总览。
+router.beforeEach(async (to) => {
+  if (to.path !== '/') return true;
+  const confirmed = await isSetupConfirmed();
+  if (!confirmed) return { path: '/setup', replace: true };
+  return true;
+});
+
+export default router;

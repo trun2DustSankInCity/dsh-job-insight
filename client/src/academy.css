@@ -161,7 +161,10 @@
 .kpi.academy-kpi { min-width: 0; }
 .academy-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 16px; align-items: start; }
 
-.academy-skill-list { display: flex; flex-direction: column; gap: 14px; }
+.academy-skill-list { display: flex; flex-direction: column; gap: 14px; max-height: 360px; overflow-y: auto; padding-right: 6px; scrollbar-width: thin; }
+.academy-skill-list::-webkit-scrollbar { width: 6px; }
+.academy-skill-list::-webkit-scrollbar-thumb { background: rgba(96, 165, 250, 0.32); border-radius: 999px; }
+.academy-skill-list::-webkit-scrollbar-track { background: transparent; }
 .academy-skill { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .academy-skill-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .academy-skill-name { font-size: 14px; font-weight: 600; color: #eaf2ff; margin-right: 2px; word-break: break-word; }

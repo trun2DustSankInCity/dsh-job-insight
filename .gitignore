@@ -6,7 +6,7 @@ node_modules/
 config.json
 service.log
 service/uploads/
-screenshots/
+/screenshots/
 *.log
 
 # Local/internal project records (not part of the public repository)

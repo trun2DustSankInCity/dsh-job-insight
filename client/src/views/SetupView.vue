@@ -3,11 +3,13 @@
     <div class="page-head">
       <div>
         <h1>初始化向导</h1>
-        <p>首次使用前完成环境检查：MongoDB 数据库一键安装、Python 依赖告知、本机硬件与本地模型可选推荐。</p>
+        <p>首次使用前完成环境检查：MongoDB 数据库一键安装、Python 依赖告知、本机硬件与本地模型可选推荐。完成检查与采集范围确认后，点击「确认完成初始化」；未确认时每次默认进入本向导，确认后默认进入数据总览。</p>
       </div>
       <div class="chips">
         <el-button @click="loadAll" :loading="loading">重新检测</el-button>
-        <router-link class="btn primary" to="/">进入门户</router-link>
+        <span v-if="setupConfirmed" class="chip green">已完成初始化</span>
+        <el-button v-if="setupConfirmed" @click="goHome">进入数据总览</el-button>
+        <el-button v-else type="primary" :loading="confirming" :disabled="confirming" @click="confirmSetup">确认完成初始化</el-button>
       </div>
     </div>
 
@@ -153,11 +155,16 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue';
+import { useRouter } from 'vue-router';
 import { apiGet, apiSend, fmtTime } from '../api';
 import ConfirmModal from '../components/ConfirmModal.vue';
+import { markSetupConfirmed } from '../setupGate';
 
+const router = useRouter();
 const loading = ref(false);
 const error = ref('');
+const setupConfirmed = ref(false);
+const confirming = ref(false);
 const mongo = reactive({ ready: false, uri: '', exe: '', version: '', dataDir: '', download: {} });
 const python = reactive({ found: false, command: '', version: '', ok: false, missing: [] });
 const hardware = reactive({ cpu: null, memory: null, gpus: [], diskFreeGB: 0, recommendation: null });
@@ -193,6 +200,7 @@ async function loadAll() {
   loading.value = true; error.value = '';
   try {
     const st = await apiGet('/setup/status');
+    setupConfirmed.value = !!(st && st.setupConfirmed);
     Object.assign(mongo, st.mongodb || {});
     Object.assign(python, st.python || {});
     try { const hw = await apiGet('/setup/hardware'); if (hw.hardware) Object.assign(hardware, hw.hardware); } catch (e) { /* ignore */ }
@@ -204,6 +212,22 @@ async function loadAll() {
   } catch (e) {
     error.value = '读取初始化状态失败：' + e.message;
   } finally { loading.value = false; }
+}
+async function confirmSetup() {
+  if (confirming.value) return;
+  confirming.value = true; error.value = '';
+  try {
+    await apiSend('/setup/confirm', 'POST', {});
+    markSetupConfirmed();
+    setupConfirmed.value = true;
+    router.push('/');
+  } catch (e) {
+    error.value = '确认初始化失败：' + e.message;
+  } finally { confirming.value = false; }
+}
+function goHome() {
+  markSetupConfirmed();
+  router.push('/');
 }
 async function installMongo() {
   if (!installDir.value.trim()) { error.value = '请填写安装目录'; return; }
