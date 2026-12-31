@@ -1,7 +1,7 @@
 {
   "name": "dsh-job-insight",
-  "version": "0.3.3",
-  "description": "职业洞察 DSH 插件：在左侧栏打开职业数据总览、简历管理、职位筛选、投递跟进与初始化向导。",
+  "version": "0.3.4",
+  "description": "DeepSeek Harness 求职助手：按已保存简历从公开搜索、公开网页及香港劳工处 jobs.gov.hk 获取公开招聘信息，提供本地职位库、数据总览、筛选与语义检索、投递跟进和人工核验。",
   "license": "SEE LICENSE IN LICENSE",
   "author": "trun2DustSankInCity",
   "repository": {
