@@ -29,7 +29,7 @@
 - **数据总览与职位库**：统计职位总数、招聘企业、覆盖城市与核验状态，展示城市 / 企业 / 关键词分布；提供职位卡片与表格、按城市 / 薪资 / 学历 / 经验等筛选、关键词与语义检索。
 - **职位获取**：根据已保存简历生成搜索计划（DeepSeek 或规则兜底），通过公开搜索 / 网页与香港劳工处 jobs.gov.hk 获取职位，写入本地职位库并向量化；支持每日自动更新。
 - **投递跟进与人工核验**：记录投递状态与跟进信息，支持对职位链接进行人工核验；自动获取需要已保存简历且已确认采集范围，autoCollect=false 时不会自动执行。
-- **能力学院**：按目标岗位管理技能（自动去重、学历 / 专业推荐、自动技能建议）；课程可选初级 / 中级 / 高级与 4 / 5 / 8 / 12 节，同岗位不同难度为独立课程，课时不足时不硬凑并提示；刷题支持按技能分类随机抽取 5 / 10 / 15 / 20 道新题（已做题自动排除）、自动错题本、错题强化与错题 AI 解析（默认本地 qwen3:8b 优先，失败回落 DeepSeek），每个技能和题型都可获取更多专项题；另有岗位能力雷达、每周评语和 AI 提问。公开版仅导入许可证明确的宽松许可开源题库。
+- **能力学院**：按目标岗位管理技能（自动去重、学历 / 专业推荐、自动技能建议）；课程可选初级 / 中级 / 高级与 4 / 5 / 8 / 12 节，同岗位不同难度为独立课程，课时不足时不硬凑并提示；刷题支持按技能分类随机抽取 5 / 10 / 15 / 20 道新题（已做题自动排除）、自动错题本、错题强化与错题 AI 解析（默认本地 qwen3:8b 优先，失败回落 DeepSeek），每个技能和题型都可获取更多专项题；学习页会恢复每道题最后一次提交的答案与结果；简答题按语义由模型判分（本地 qwen3:8b 优先，失败使用 DeepSeek API，最后规则兜底），不再要求逐字匹配；编程题语言跟随岗位技术栈（前端 / Web 使用 JavaScript，其余默认 Python），理论课不强行出编程题；另有岗位能力雷达、每周评语和 AI 提问。公开版仅导入许可证明确的宽松许可开源题库。
 - **DSH 集成**：通过原生左侧栏入口打开职业洞察；主面板保留 DSH 导航与会话列表，可随时返回对话；内嵌模式使用紧凑单行导航并自动换行。
 - **门禁与安全**：本机服务默认仅监听 127.0.0.1，CORS 与写请求来源校验收窄到 DSH 与本机门户来源；能力学院编程题在本机子进程运行，不是安全沙箱。
 
@@ -86,7 +86,7 @@ dsh plugin --profile desktop add "D:\path\to\dsh-job-insight"
 
 ```powershell
 npm pack
-dsh plugin --profile desktop add ".\dsh-job-insight-0.7.0.tgz"
+dsh plugin --profile desktop add ".\dsh-job-insight-0.8.0.tgz"
 ```
 
 离线包也可以直接在 DSH 插件管理器中选择添加本地文件。
@@ -120,7 +120,7 @@ dsh plugin --profile desktop add ".\dsh-job-insight-0.7.0.tgz"
 - 服务端口：优先 `8787`，被占用时自动选择 `8788` 等空闲端口；浏览器端通过同源 `/api/job-insight/runtime` 获取实际端口
 - API Key：不在仓库中提供任何 Key；在运行 DSH 的环境中配置 `DEEPSEEK_API_KEY`（可选，用于 AI 计划与抽取；没有时使用规则兜底）
 - 能力学院数据：同一 MongoDB 的 `learning_roles`、`learning_courses`、`learning_lessons`、`learning_questions`、`learning_attempts`、`learning_analyses`（错题 AI 解析缓存）、`learning_lesson_progress`、`learning_weekly_reports`、`learning_jobs` 集合，按角色缓存 6 小时研究资料的 `learning_research`，以及记录用户删除过的自动推荐岗位的 `learning_role_dismissals`；可在「内容管理」页面查看、编辑和删除
-- 能力学院模型配置：`ACADEMY_LLM_PROVIDER=deepseek|local` 可强制指定课程/题库/周报使用的模型提供方；未设置时课程与题库优先 DeepSeek，周报与错题 AI 解析优先本地 Ollama `qwen3:8b`，再回落到 DeepSeek 或规则生成；错题解析可用 `ACADEMY_ANALYSIS_LOCAL_TIMEOUT_MS`（默认 120000）、`ACADEMY_ANALYSIS_TIMEOUT_MS`（默认 60000）、`ACADEMY_ANALYSIS_MAX_TOKENS`（默认 1500）调整。编程题答案与测试用例在生成时保存，作答时只做本地确定性判分，不重复消耗 token
+- 能力学院模型配置：`ACADEMY_LLM_PROVIDER=deepseek|local` 可强制指定课程/题库/周报使用的模型提供方；未设置时课程与题库优先 DeepSeek，周报、错题 AI 解析与简答题判分优先本地 Ollama `qwen3:8b`，再回落到 DeepSeek 或规则生成；简答题判分可用 `ACADEMY_SHORTGRADE_PROVIDER=local|deepseek` 强制指定，或用 `ACADEMY_SHORT_GRADE_LOCAL_TIMEOUT_MS` / `ACADEMY_SHORT_GRADE_TIMEOUT_MS` 调整超时。错题解析可用 `ACADEMY_ANALYSIS_LOCAL_TIMEOUT_MS`（默认 120000）、`ACADEMY_ANALYSIS_TIMEOUT_MS`（默认 60000）、`ACADEMY_ANALYSIS_MAX_TOKENS`（默认 1500）调整。编程题答案与测试用例在生成时保存，作答时只做本地确定性判分，不重复消耗 token；简答题提交时才会调用模型语义判分
 - 能力学院开源资源：生成任务会匿名访问 GitHub API（可选设置 `GITHUB_TOKEN`/`GH_TOKEN` 提高速率上限）检索 `developer-roadmap`、开源课程和面试题库；README/题库文章优先从 jsDelivr 与 `raw.githubusercontent.com` 下载，减少占用 API 配额；研究资料按角色缓存 6 小时（设置 `ACADEMY_REFRESH_RESEARCH=1` 可强制刷新）；导入题库前会通过 GitHub API 校验仓库许可证，只导入许可证在宽松许可允许列表内的内容，许可证未知（null/NOASSERTION）或为 AGPL 等不兼容许可的仓库一律跳过；导入的题目保留原始仓库、星标、许可与链接，课程参考来源也会记录 Roadmap/开源课程来源。GitHub 访问受网络与速率限制，失败时自动降级为内置 Roadmap 核心主题、公开网页检索和模型生成
 
 ## 前端源码与构建

@@ -201,6 +201,8 @@ const LearningAttempt = defineModel('LearningAttempt', 'learning_attempts', {
   phase: { type: String, default: 'practice' },
   scope: { type: String, default: 'practice' },
   userAnswer: { type: mongoose.Schema.Types.Mixed, default: null },
+  resultSnapshot: { type: mongoose.Schema.Types.Mixed, default: null },
+  grading: { type: mongoose.Schema.Types.Mixed, default: null },
   stem: { type: String, default: '' },
   weekKey: { type: String, default: '', index: true },
   submittedAt: { type: Date, default: Date.now, index: true },
@@ -647,6 +649,7 @@ function deriveExplanation(q) {
 function normalizeGeneratedExercise(raw, ctx) {
   try {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    ctx = ctx && typeof ctx === 'object' ? ctx : {};
     const obj = { ...raw };
     if (!obj.kind) {
       if (Array.isArray(obj.tests) && obj.tests.length) obj.kind = 'code';
@@ -664,11 +667,26 @@ function normalizeGeneratedExercise(raw, ctx) {
       if ((obj.referenceAnswer === undefined || obj.referenceAnswer === null || obj.referenceAnswer === '') && obj.answer != null) obj.referenceAnswer = obj.answer;
     }
     if (kind === 'code') {
+      // 课程/题库生成时由语言策略约束：非编程课或非技术岗位不保留代码题；指定语言时不允许混入另一种语言。
+      if (ctx.allowCode === false) return null;
       if (!obj.codeSolution) {
         if (typeof obj.answer === 'string') obj.codeSolution = obj.answer;
         else if (typeof obj.referenceAnswer === 'string') obj.codeSolution = obj.referenceAnswer;
       }
-      if (obj.language) obj.language = normalizeLanguage(obj.language) || 'python';
+      const wanted = LANGUAGES.includes(ctx.codeLanguage) ? ctx.codeLanguage : '';
+      let lang = normalizeLanguage(obj.language);
+      if (wanted) {
+        if (!lang) lang = wanted;
+        else if (lang !== wanted) return null;
+        if (wanted === 'javascript') {
+          const sol = String(obj.codeSolution || obj.answer || obj.referenceAnswer || '');
+          // 防止模型把 Python 解法错误标记成 JavaScript：前端课程出现明显 Python 解法时直接丢弃该题。
+          if (/(^|\n)\s*(?:def\s+\w+\s*\(|from\s+\w+\s+import|import\s+sys\b|print\s*\()/.test(sol)) return null;
+        }
+      } else if (!lang) {
+        lang = 'python';
+      }
+      obj.language = lang;
     }
     if (!Array.isArray(obj.skillTags) && typeof obj.skillTags !== 'string') obj.skillTags = [];
     if ((!obj.skillTags || !obj.skillTags.length) && Array.isArray(ctx.defaultSkillTags) && ctx.defaultSkillTags.length) obj.skillTags = ctx.defaultSkillTags.slice(0, 2);
@@ -858,9 +876,12 @@ async function latestAttemptsForQuestions(questionIds) {
       $group: {
         _id: '$questionId',
         attemptId: { $first: '$attemptId' },
+        kind: { $first: '$kind' },
         correct: { $first: '$correct' },
         score: { $first: '$score' },
         userAnswer: { $first: '$userAnswer' },
+        resultSnapshot: { $first: '$resultSnapshot' },
+        grading: { $first: '$grading' },
         submittedAt: { $first: '$submittedAt' },
         attempts: { $sum: 1 },
       },
@@ -870,6 +891,45 @@ async function latestAttemptsForQuestions(questionIds) {
     if (row && row._id) map.set(String(row._id), row);
   }
   return map;
+}
+
+function attemptResultSnapshot(q, graded) {
+  const g = graded && typeof graded === 'object' ? graded : {};
+  const snap = {
+    correct: !!g.correct,
+    score: round4(Number(g.score) || 0),
+    userAnswer: g.userAnswer === undefined ? null : g.userAnswer,
+    answer: g.answer === undefined ? null : g.answer,
+    explanation: (q && q.explanation) || g.explanation || '',
+  };
+  for (const key of ['referenceAnswer', 'keywords', 'matchedKeywords', 'missingKeywords', 'testResults', 'blankResults', 'grading']) {
+    if (g[key] !== undefined) snap[key] = g[key];
+  }
+  return snap;
+}
+
+// 旧作答没有 resultSnapshot 时，用题目数据和作答记录构造最小可展示结果。
+function fallbackResultSnapshot(q, att) {
+  const kind = (q && q.kind) || '';
+  const ref = String((q && (q.answer || q.referenceAnswer)) || '');
+  const snap = {
+    correct: !!(att && att.correct),
+    score: Number.isFinite(Number(att && att.score)) ? round4(Number(att.score)) : ((att && att.correct) ? 1 : 0),
+    userAnswer: att && att.userAnswer !== undefined ? att.userAnswer : null,
+    answer: q && q.answer !== undefined ? q.answer : null,
+    explanation: (q && q.explanation) || '',
+  };
+  if (kind === 'short') {
+    snap.answer = ref;
+    snap.referenceAnswer = ref;
+    snap.keywords = Array.isArray(q && q.keywords) ? q.keywords : [];
+  } else if (kind === 'fillblank') {
+    snap.referenceAnswer = ref;
+  } else if (kind === 'code') {
+    snap.referenceAnswer = (q && (q.codeSolution || q.referenceAnswer)) || '';
+  }
+  if (att && att.grading) snap.grading = att.grading;
+  return snap;
 }
 
 function attemptAnswerText(raw) {
@@ -1176,6 +1236,63 @@ function shortSimilarity(user, ref) {
   return (2 * overlap) / (cu + cr || 1);
 }
 
+function buildShortGradePrompt(q, userAnswer) {
+  const keywords = Array.isArray(q.keywords) ? q.keywords.map((k) => String(k || '').trim()).filter(Boolean).join('、') : '';
+  const ref = rawText(q.referenceAnswer || q.answer || '', 3500);
+  const stem = rawText(q.stem || '', 3500);
+  const explanation = rawText(q.explanation || '', 2000);
+  const answer = rawText(userAnswer, 3500);
+  return [
+    '你是严谨、公正的中文阅卷老师。请判断学生对简答题的作答是否在语义上正确，只输出 JSON，不要输出 Markdown 代码块或多余文字。',
+    '题目：\n' + stem,
+    ref ? '参考答案：\n' + ref : '',
+    keywords ? '参考得分点/关键词：' + keywords : '',
+    explanation ? '题目原有解析：\n' + explanation : '',
+    '学生答案：\n' + (answer || '（空）'),
+    '判分标准：',
+    '1. 不要求逐字一致或完整匹配参考字符；学生答案只要表达了参考答案的核心概念、关键步骤或等价说法，即可判 correct=true。',
+    '2. 同义表述、不同措辞、合理举例、正确使用英文术语或中文简称，都应视为正确。',
+    '3. 若学生答案缺少关键得分点、概念错误、答非所问、只写无关内容，或只复述题目，判 correct=false。',
+    '4. 数学、公式或代码片段只要含义正确即可，不因格式差异误判。',
+    '5. score 为 0 到 1 的小数，与 correct 保持一致：正确时 score ≥ 0.75，错误时 score < 0.75。',
+    '6. reason 用简短中文说明判分依据，指出答对或遗漏的关键点，不超过 120 字。',
+    '只输出 JSON：{"correct":true,"score":0.9,"reason":"..."}',
+  ].filter(Boolean).join('\n');
+}
+
+function normalizeShortGrade(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const rawCorrect = data.correct !== undefined ? data.correct : (data.pass !== undefined ? data.pass : data.passed);
+  let correct = null;
+  if (typeof rawCorrect === 'boolean') correct = rawCorrect;
+  else if (typeof rawCorrect === 'number') correct = rawCorrect === 1 ? true : (rawCorrect === 0 ? false : null);
+  else if (typeof rawCorrect === 'string') {
+    const s = rawCorrect.trim().toLowerCase();
+    if (['true', 'yes', '1', '正确', '对', 'pass', 'passed'].includes(s)) correct = true;
+    else if (['false', 'no', '0', '错误', '错', 'fail', 'failed'].includes(s)) correct = false;
+  }
+  let score = null;
+  const rawScore = data.score !== undefined ? data.score : data.points;
+  if (typeof rawScore === 'number' && Number.isFinite(rawScore)) score = rawScore;
+  else if (typeof rawScore === 'string' && rawScore.trim() !== '') {
+    const s = rawScore.trim();
+    const n = Number(s.replace('%', ''));
+    if (Number.isFinite(n)) score = s.endsWith('%') ? n / 100 : n;
+  }
+  if (score !== null) {
+    if (score > 1 && score <= 100) score /= 100;
+    score = Math.max(0, Math.min(1, score));
+  }
+  if (correct === null && score !== null) correct = score >= 0.6;
+  if (correct === null) return null;
+  if (score === null) score = correct ? 1 : 0;
+  // 保证展示分与对错一致，避免“正确但 0 分”或“错误但接近满分”的冲突。
+  if (correct) score = Math.max(score, 0.75);
+  else score = Math.min(score, 0.74);
+  const reason = clip(data.reason || data.explanation || data.feedback || data.comment || '', 800);
+  return { correct, score: round4(score), reason };
+}
+
 function normalizeOutput(s) {
   return String(s == null ? '' : s).replace(/\r\n?/g, '\n').split('\n').map((l) => l.replace(/[ \t]+$/g, '')).join('\n').trim();
 }
@@ -1453,6 +1570,47 @@ function defaultSkillsForRole(title) {
 function rolePrefersCode(role) {
   const title = String((role && role.title) || role || '');
   return /(前端|后端|全栈|软件开发|软件工程师|程序|算法工程师|算法开发|测试开发|自动化测试|运维工程师|devops|sre|嵌入式|网络安全|信息安全|数据库开发|人工智能工程师|机器学习|深度学习|大模型|java|python开发|python工程师|javascript|node\.?js|golang|go开发|c\+\+|c#|php|ruby|android|ios|小程序|爬虫|区块链|数据开发|大数据开发|数据工程师|\betl\b)/i.test(title);
+}
+
+// 编程题语言跟随岗位技术栈：前端/Web/JS 生态使用 JavaScript，其余支持的语言默认 Python。
+function preferredCodeLanguage(role) {
+  const title = String((role && role.title) || role || '');
+  if (/(前端|web\s*前端|web\s*开发|web工程师|h5|html|css|javascript|typescript|node\.?js|react|vue|angular|next\.?js|nuxt|小程序|全栈)/i.test(title)) return 'javascript';
+  return 'python';
+}
+
+// 课程编程题策略：非技术岗位一律不出代码题；纯 HTML/CSS/概念理论课不出代码题；只有确实涉及编程实践的本课才可出代码题。
+function lessonCodePolicy(role, outline, plan) {
+  if (!rolePrefersCode(role)) return { allowCode: false, reason: 'non-technical' };
+  const o = outline && typeof outline === 'object' ? outline : {};
+  const p = plan && typeof plan === 'object' ? plan : {};
+  const text = [
+    o.title, o.summary,
+    p.title, p.summary,
+    Array.isArray(p.objectives) ? p.objectives.join(' ') : '',
+    Array.isArray(p.keyPoints) ? p.keyPoints.join(' ') : '',
+  ].filter(Boolean).join(' ').toLowerCase();
+  const programming = /(javascript|typescript|node\.?js|react|vue|angular|next\.?js|nuxt|es6|promise|async|await|闭包|作用域|事件循环|宏任务|微任务|异步|函数|算法|数据结构|编程|编码|调试|测试|工程化|webpack|vite|jest|防抖|节流|dom|事件|原型|继承|模块化|浏览器|组件|hook|路由|状态管理|redux|pinia|express|koa|接口调用)/i.test(text);
+  const htmlCss = /(html|css|盒模型|flexbox|grid|选择器|响应式|无障碍|语义化|表单|网页结构|页面布局)/i.test(text);
+  if (htmlCss && !programming) return { allowCode: false, reason: 'html-css-theory' };
+  if (!programming) return { allowCode: false, reason: 'no-programming-content' };
+  return { allowCode: true, reason: 'programming-topic' };
+}
+
+// 编程题提示词规范：避免把前端岗位的编程题固定成 Python。
+function codePromptSpec(language) {
+  const isJs = language === 'javascript';
+  const label = isJs ? 'JavaScript（Node.js）' : 'Python';
+  return {
+    language: isJs ? 'javascript' : 'python',
+    label,
+    languageRule: isJs
+      ? 'language 固定 "javascript"；程序使用 Node.js 从 stdin 读取输入并向 stdout 输出结果（不要依赖第三方包），starterCode 给出读取 stdin 的 Node.js 起始代码'
+      : 'language 固定 "python"；程序从 stdin 读取输入并向 stdout 输出结果，starterCode 给出读取 stdin 的 Python 起始代码',
+    solutionRule: isJs
+      ? 'codeSolution 为可通过全部用例的完整 Node.js 代码（只使用内置模块）'
+      : 'codeSolution 为可通过全部用例的完整 Python 代码（只使用标准库）',
+  };
 }
 
 function mergeSkills(a, b, max = 12) {
@@ -2562,6 +2720,8 @@ function buildOutlinePrompt(role, lessonCount, sources, resumeBrief, difficulty)
 
 function buildLessonPrompt(role, outline, plan, order, sources) {
   const courseDifficulty = normalizeDifficulty(outline && outline.difficulty) || 'medium';
+  const codePolicy = lessonCodePolicy(role, outline, plan);
+  const codeSpec = codePromptSpec(preferredCodeLanguage(role));
   return [
     '你是「能力学院」的资深讲师。请为下面这节课编写完整、准确、适合自学的中文讲义与练习题，只输出 JSON，不要输出任何解释或 Markdown 代码块。',
     `目标岗位：${role.title || ''}；核心技能：${(role.skills || []).join('、') || '（未提供）'}`,
@@ -2576,13 +2736,17 @@ function buildLessonPrompt(role, outline, plan, order, sources) {
     '1. sections：2-4 个章节，每节 {"heading":"小节标题","body":"小节正文"}。body 写充实的中文讲义（每节 300-700 字，可含编号、要点、简短示例或代码片段），讲清原理、步骤与常见误区，避免空话和重复。',
     '2. objectives：3-4 条学习目标；keyPoints：3-5 条核心要点；estimatedMinutes：建议学习时长（整数分钟，30-90）。',
     '3. inClassExercises：2-3 道课内练习；afterClassExercises：2-3 道课后练习。',
-    '4. 题型混合：single（单选）、multiple（多选）、truefalse（判断）、fillblank（填空）、short（简答）；仅当本岗位实际涉及编程（如开发、算法、数据开发等）时，课后练习至少包含 1 道 code（编程）题；文商医法、教育、设计、运营、职能等非技术岗位不要强行放编程题，可用填空题或简答/案例分析替代。每题必须自带答案与解析：',
+    codePolicy.allowCode
+      ? '4. 题型混合：single（单选）、multiple（多选）、truefalse（判断）、fillblank（填空）、short（简答）；本课内容确实涉及编程或算法实践时，最多可包含 1 道 code（编程）题；若本课以概念讲解为主、不涉及编程实践，不要强行出 code。文商医法、教育、设计、运营、职能等非技术岗位不要出编程题。每题必须自带答案与解析：'
+      : '4. 题型混合：single（单选）、multiple（多选）、truefalse（判断）、fillblank（填空）、short（简答）；本课以理论或基础概念为主，不涉及编程实践，不要出 code（编程）题，可用填空题、简答或案例分析替代。每题必须自带答案与解析：',
     '   - single：options 为 4 个 {"key":"A","text":"..."}，answer 为正确选项 key（如 "B"）。',
     '   - multiple：options 为 4 个，answer 为正确 key 数组（如 ["A","C"]），至少 2 个正确项。',
     '   - truefalse：answer 为 true 或 false。',
     '   - fillblank：stem 用 2 个以上下划线 "____" 标出空格（例如 "HTTP 默认端口是 ____。"）；answer 为字符串数组，每个元素对应一个空，可用 "|" 分隔多个可接受答案（如 ["80| eighty"]）；每题 1-2 个空，用于巩固基础术语、命令或关键结论。',
-    '   - short：answer 为参考答案（referenceAnswer 同 answer），keywords 为 4-8 个可在参考答案中命中、用于客观判分的关键词，explanation 说明得分点。',
-    '   - code：language 固定 "python"；starterCode 给出读入 stdin 的起始代码；tests 为 3-4 个 {"name":"用例1","input":"标准输入","expected":"标准输出"}，程序从 stdin 读取输入并向 stdout 输出结果，expected 为去掉首尾空白后的完整输出；codeSolution 为可通过全部用例的完整 Python 代码。',
+    '   - short：answer 为参考答案（referenceAnswer 同 answer），keywords 为 4-8 个参考关键词/得分点；简答题由模型按语义判分，不要求逐字一致，explanation 说明得分点。',
+    codePolicy.allowCode
+      ? `   - code：${codeSpec.languageRule}；tests 为 3-4 个 {"name":"用例1","input":"标准输入","expected":"标准输出"}，程序从 stdin 读取输入并向 stdout 输出结果，expected 为去掉首尾空白后的完整输出；${codeSpec.solutionRule}。`
+      : '',
     '5. 每题字段：kind, stem, options, answer, explanation, keywords, referenceAnswer, language, starterCode, tests, codeSolution, difficulty（easy|medium|hard）, skillTags（从岗位技能中选 1-3 个）, points（整数，单选2/多选3/判断1/填空3/简答5/编程10）。',
     '6. 题目与讲解必须准确、自洽、可直接判分；选择题的正确选项不要集中在同一个字母上。题目 difficulty 要与课程难度匹配：初级以 easy 为主，中级以 medium 为主，高级可使用 medium/hard。参考 GitHub 资料时请改写为自己的表述，不要大段照抄受版权保护的原文。',
     '7. 只输出 JSON：{"sections":[{"heading":"...","body":"..."}],"objectives":["..."],"keyPoints":["..."],"estimatedMinutes":45,"inClassExercises":[{...}],"afterClassExercises":[{...}]}',
@@ -2596,6 +2760,7 @@ function buildBankPrompt(role, sources, opts = {}) {
   const focusKind = normalizeKind(opts.focusKind);
   const focusKindLabel = focusKind ? kindLabelZh(focusKind) : '';
   const existingStems = Array.isArray(opts.existingStems) ? opts.existingStems.slice(0, 60).filter(Boolean) : [];
+  const codeSpec = codePromptSpec(preferredCodeLanguage(role));
   let baseRule;
   if (focusKind || focusSkill) {
     const targetParts = [];
@@ -2625,8 +2790,8 @@ function buildBankPrompt(role, sources, opts = {}) {
     '   - multiple：options 为 4 个，answer 为正确 key 数组（至少 2 个正确项），explanation 为解析。',
     '   - truefalse：answer 为 true 或 false，explanation 为解析。',
     '   - fillblank：stem 用 2 个以上下划线 "____" 标出空格（例如 "HTTP 默认端口是 ____。"）；answer 为字符串数组，每个元素对应一个空，可用 "|" 分隔多个可接受答案（如 ["80| eighty"]）；每题 1-2 个空，explanation 说明依据。',
-    '   - short：answer 为参考答案（referenceAnswer 同 answer），keywords 为 4-8 个可在参考答案中命中、用于客观判分的关键词，explanation 说明得分点。',
-    '   - code：language 固定 "python"；starterCode 给出读入 stdin 的起始代码；tests 为 3-4 个 {"name":"用例1","input":"标准输入","expected":"标准输出"}，程序从 stdin 读取输入并向 stdout 输出结果，expected 为去掉首尾空白后的完整输出；codeSolution 为可通过全部用例的完整 Python 代码；explanation 讲解思路。',
+    '   - short：answer 为参考答案（referenceAnswer 同 answer），keywords 为 4-8 个参考关键词/得分点；简答题由模型按语义判分，不要求逐字一致，explanation 说明得分点。',
+    `   - code：${codeSpec.languageRule}；tests 为 3-4 个 {"name":"用例1","input":"标准输入","expected":"标准输出"}，程序从 stdin 读取输入并向 stdout 输出结果，expected 为去掉首尾空白后的完整输出；${codeSpec.solutionRule}；explanation 讲解思路。`,
     '3. 每题都必须有 kind、stem、answer、explanation、difficulty（easy|medium|hard）、skillTags（从岗位技能中选 1-3 个）、points（整数）。',
     '4. 题目必须准确、无歧义、可直接判分；选择题的正确选项不要集中在同一个字母上。参考开源题库时请改写表述，不要直接照抄。',
     '5. 只输出 JSON：{"questions":[{...}]}',
@@ -2634,14 +2799,15 @@ function buildBankPrompt(role, sources, opts = {}) {
 }
 
 function buildCodeQuestionPrompt(role, sources) {
+  const codeSpec = codePromptSpec(preferredCodeLanguage(role));
   return [
-    '你是「能力学院」的题库专家。请为目标岗位补充 2 道中文 Python 编程题（面试/笔试风格），只输出 JSON，不要输出任何解释或 Markdown 代码块。',
+    `你是「能力学院」的题库专家。请为目标岗位补充 2 道中文${codeSpec.label}编程题（面试/笔试风格），只输出 JSON，不要输出任何解释或 Markdown 代码块。`,
     `目标岗位：${role.title || ''}；核心技能：${(role.skills || []).join('、') || '（未提供）'}`,
     '【联网资料（仅作考点参考）】\n' + sourcesBlock(sources, 3000),
     '要求：',
-    '1. language 固定 "python"；程序从 stdin 读取输入并向 stdout 输出结果（不要用函数名判题），提供 starterCode。',
+    `1. ${codeSpec.languageRule}（不要用函数名判题）。`,
     '2. tests：3-4 个 {"name":"用例1","input":"标准输入","expected":"标准输出"}，expected 为去掉首尾空白后的完整输出；input 可以为空字符串。',
-    '3. codeSolution：可通过全部用例的完整 Python 代码（只使用标准库）。',
+    `3. ${codeSpec.solutionRule}。`,
     '4. 每题必须包含 kind:"code"、stem、explanation（思路与复杂度）、difficulty（easy|medium|hard）、skillTags（从岗位技能中选 1-2 个）、points（整数）。',
     '5. 只输出 JSON：{"questions":[{...}]}',
   ].join('\n');
@@ -2938,6 +3104,15 @@ function providerName(p) {
 function providerChain(kind, requested) {
   const env = String(process.env.ACADEMY_LLM_PROVIDER || '').trim().toLowerCase();
   const req = String(requested || 'auto').trim().toLowerCase();
+  // 简答题判分固定优先本地模型，本地不可用/输出不合规时再使用 DeepSeek API 兜底；
+  // 如需强制覆盖可用 ACADEMY_SHORTGRADE_PROVIDER=local|deepseek。
+  if (kind === 'shortgrade') {
+    const reqExplicit = ['deepseek', 'local'].includes(req) ? req : '';
+    const gradeEnv = String(process.env.ACADEMY_SHORTGRADE_PROVIDER || '').trim().toLowerCase();
+    if (reqExplicit) return [reqExplicit];
+    if (['deepseek', 'local'].includes(gradeEnv)) return [gradeEnv];
+    return ['local', 'deepseek'];
+  }
   const explicit = ['deepseek', 'local'].includes(env) ? env : (['deepseek', 'local'].includes(req) ? req : '');
   if (explicit) return [explicit];
   // 周报与错题解析优先本地模型，失败或输出不合规时再回落到 DeepSeek
@@ -3026,6 +3201,60 @@ export function registerAcademyRoutes(app, deps = {}) {
       }
     }
     throw new Error(`LLM 调用失败（${kind}）：${errors.join(' | ').slice(0, 700)}`);
+  }
+
+  // ---- 简答题语义判分：本地模型优先，失败或不合规时回落到 DeepSeek API，最后才用规则兜底 ----
+  async function gradeShortWithModel(q, userAnswer) {
+    const ua = typeof userAnswer === 'string'
+      ? userAnswer
+      : (Array.isArray(userAnswer) ? userAnswer.map(String).join('\n') : String(userAnswer == null ? '' : userAnswer));
+    const ref = String(q.answer || q.referenceAnswer || '');
+    const keywords = Array.isArray(q.keywords) ? q.keywords.map((k) => String(k || '').trim()).filter(Boolean) : [];
+    const base = {
+      userAnswer: ua.trim().slice(0, 8000),
+      answer: ref,
+      referenceAnswer: ref,
+      explanation: q.explanation || '',
+      keywords,
+      matchedKeywords: [],
+      missingKeywords: [],
+    };
+    const providerRaw = String(process.env.ACADEMY_SHORTGRADE_PROVIDER || '').trim().toLowerCase();
+    const provider = ['local', 'deepseek'].includes(providerRaw) ? providerRaw : 'auto';
+    const prompt = buildShortGradePrompt(q, ua);
+    const opts = {
+      maxTokens: int(process.env.ACADEMY_SHORT_GRADE_MAX_TOKENS, 450, 120, 1200),
+      timeoutMs: int(process.env.ACADEMY_SHORT_GRADE_TIMEOUT_MS, 45000, 5000, 180000),
+      numCtx: int(process.env.ACADEMY_SHORT_GRADE_NUM_CTX, 4096, 1024, 8192),
+      numPredict: int(process.env.ACADEMY_SHORT_GRADE_NUM_PREDICT, 300, 80, 800),
+      localTimeoutMs: int(process.env.ACADEMY_SHORT_GRADE_LOCAL_TIMEOUT_MS, 90000, 5000, 300000),
+    };
+    try {
+      const res = await callLLM('shortgrade', provider, prompt, opts, normalizeShortGrade, () => {});
+      return {
+        ...base,
+        correct: !!res.data.correct,
+        score: round4(res.data.score),
+        grading: {
+          provider: res.provider,
+          model: res.model,
+          reason: res.data.reason || '',
+          mode: 'model',
+        },
+      };
+    } catch (e) {
+      const fallback = await gradeAnswer(q, ua, '');
+      return {
+        ...fallback,
+        grading: {
+          provider: 'rule',
+          model: 'rule-fallback',
+          reason: '本地模型与 API 均不可用，已使用规则兜底判分。',
+          mode: 'rule',
+          warning: clip(errMsg(e), 300),
+        },
+      };
+    }
   }
 
   // ---- 简历 → 角色 ----
@@ -3332,7 +3561,12 @@ export function registerAcademyRoutes(app, deps = {}) {
         continue;
       }
       const lessonId = existingLesson ? existingLesson.lessonId : crypto.randomUUID();
-      const ctx = { roleId: role.roleId, courseId: course.courseId, lessonId, defaultSkillTags: (role.skills || []).slice(0, 2) };
+      const codePolicy = lessonCodePolicy(role, outline, plan);
+      const ctx = {
+        roleId: role.roleId, courseId: course.courseId, lessonId,
+        defaultSkillTags: (role.skills || []).slice(0, 2),
+        allowCode: codePolicy.allowCode, codeLanguage: preferredCodeLanguage(role),
+      };
       const lessonPrompt = buildLessonPrompt(role, outline, plan, order, sources);
       const lessonRes = await callLLM(
         'lesson', provider, lessonPrompt,
@@ -3453,12 +3687,18 @@ export function registerAcademyRoutes(app, deps = {}) {
       const order = maxOrder + i + 1;
       await prog.set(i, newPlans.length + 1, `正在编写补充课时 ${order}：${plan.title}`);
       const lessonId = crypto.randomUUID();
-      const ctx = { roleId: role.roleId, courseId: existing.courseId, lessonId, defaultSkillTags: (role.skills || []).slice(0, 2) };
       const allPlans = [...(Array.isArray(existing.outline && existing.outline.lessons) ? existing.outline.lessons : []), ...newPlans];
-      const lessonPrompt = buildLessonPrompt(role, {
+      const lessonOutline = {
         title: existing.title || '', summary: existing.summary || '',
         difficulty: existing.difficulty || 'medium', lessons: allPlans,
-      }, plan, order, sources);
+      };
+      const codePolicy = lessonCodePolicy(role, lessonOutline, plan);
+      const ctx = {
+        roleId: role.roleId, courseId: existing.courseId, lessonId,
+        defaultSkillTags: (role.skills || []).slice(0, 2),
+        allowCode: codePolicy.allowCode, codeLanguage: preferredCodeLanguage(role),
+      };
+      const lessonPrompt = buildLessonPrompt(role, lessonOutline, plan, order, sources);
       const lessonRes = await callLLM(
         'lesson', provider, lessonPrompt,
         {
@@ -3564,6 +3804,7 @@ export function registerAcademyRoutes(app, deps = {}) {
       for (const raw of list.slice(0, 40)) {
         const f = normalizeGeneratedExercise(raw, {
           roleId: role.roleId, courseId: '', lessonId: '', phase: 'practice', order: out.length + 1, defaultSkillTags: [],
+          allowCode: wantKind === 'code' || rolePrefersCode(role), codeLanguage: preferredCodeLanguage(role),
         });
         if (!f) continue;
         if (onlyCode && f.kind !== 'code') continue;
@@ -4229,8 +4470,24 @@ export function registerAcademyRoutes(app, deps = {}) {
       LearningQuestion.find({ lessonId, active: { $ne: false } }).sort({ order: 1, createdAt: 1 }).lean(),
       LearningLessonProgress.findOne({ lessonId }).lean(),
     ]);
-    const inClass = questions.filter((q) => q.phase === 'inClass').map(sanitizeQuestion);
-    const afterClass = questions.filter((q) => q.phase === 'afterClass').map(sanitizeQuestion);
+    const attMap = await latestAttemptsForQuestions(questions.map((q) => q.questionId));
+    const withLastAttempt = (q) => {
+      const clean = sanitizeQuestion(q);
+      const att = attMap.get(String(q.questionId));
+      if (!att) return clean;
+      const snapshot = (att.resultSnapshot && typeof att.resultSnapshot === 'object' && !Array.isArray(att.resultSnapshot))
+        ? att.resultSnapshot
+        : fallbackResultSnapshot(q, att);
+      clean.lastAttempt = {
+        attemptId: att.attemptId || '',
+        submittedAt: iso(att.submittedAt),
+        userAnswer: att.userAnswer === undefined ? null : att.userAnswer,
+        result: snapshot,
+      };
+      return clean;
+    };
+    const inClass = questions.filter((q) => q.phase === 'inClass').map(withLastAttempt);
+    const afterClass = questions.filter((q) => q.phase === 'afterClass').map(withLastAttempt);
     const progress = mergeProgress(lessonId, prog);
     res.json({
       lesson: {
@@ -4547,7 +4804,8 @@ export function registerAcademyRoutes(app, deps = {}) {
     const phase = PHASES.includes(body.phase) ? body.phase : (PHASES.includes(q.phase) ? q.phase : 'practice');
     const scope = clip(body.scope, 40) || (lessonId ? 'lesson' : 'practice');
 
-    const graded = await gradeAnswer(q, userAnswer, code);
+    const graded = kind === 'short' ? await gradeShortWithModel(q, userAnswer) : await gradeAnswer(q, userAnswer, code);
+    const resultSnapshot = attemptResultSnapshot(q, graded);
     const now = new Date();
     const attemptDoc = {
       attemptId: crypto.randomUUID(),
@@ -4564,6 +4822,8 @@ export function registerAcademyRoutes(app, deps = {}) {
       phase,
       scope,
       userAnswer: typeof userAnswer === 'string' ? userAnswer.slice(0, MAX_CODE_CHARS) : userAnswer,
+      resultSnapshot,
+      grading: graded.grading || null,
       stem: clip(q.stem, 500),
       weekKey: getWeekKey(now),
       submittedAt: now,
@@ -4590,6 +4850,7 @@ export function registerAcademyRoutes(app, deps = {}) {
     if (graded.missingKeywords !== undefined) out.missingKeywords = graded.missingKeywords;
     if (graded.testResults !== undefined) out.testResults = graded.testResults;
     if (graded.blankResults !== undefined) out.blankResults = graded.blankResults;
+    if (graded.grading !== undefined) out.grading = graded.grading;
     if (progress) out.progress = progress;
     res.json(out);
   }));
@@ -5061,7 +5322,9 @@ export const __academyInternals = {
   canonicalRoleTitle, roleIdentityKey, inferEnglishRole, inferRoadmapIds, roadmapSkillHints,
   extractQAsFromMarkdown, deriveQuestionKeywords, researchGitHub,
   parseDegreeLevel, extractEducationEntries, deriveEducationRoleSuggestions,
-  rolePrefersCode,
+  rolePrefersCode, preferredCodeLanguage, lessonCodePolicy, codePromptSpec,
+  buildLessonPrompt, buildBankPrompt, buildCodeQuestionPrompt,
+  buildShortGradePrompt, normalizeShortGrade, attemptResultSnapshot, fallbackResultSnapshot,
   extractArticleQA, extractLydiaChoiceQuestions, fetchLicensedQuestionBanks, isAllowedContentLicense,
   countFillBlanks, normalizeBlankValue, questionFilterFromQuery,
   battleMetricsForRole, battleRank,
