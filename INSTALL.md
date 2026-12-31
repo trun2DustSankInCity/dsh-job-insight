@@ -29,7 +29,7 @@
 
    ```powershell
    npm pack
-   dsh plugin --profile desktop add ".\dsh-job-insight-0.6.0.tgz"
+   dsh plugin --profile desktop add ".\dsh-job-insight-0.7.0.tgz"
    ```
 
    或在 DSH 插件管理器中直接选择本地目录 / 本地包文件。
@@ -94,7 +94,7 @@ dsh plugin --profile desktop remove dsh-job-insight
 
 ## 七、常见问题
 
-- **没有看到入口**：确认安装的是 0.6.0 或更新版本且已启用 `dsh-job-insight`；确认 DSH 为 0.4.0-rc.1 或兼容的 0.4.x。
+- **没有看到入口**：确认安装的是 0.7.0 或更新版本且已启用 `dsh-job-insight`；确认 DSH 为 0.4.0-rc.1 或兼容的 0.4.x。
 - **仍显示旧的全屏页面**：客户端/浏览器仍缓存旧 bundle；刷新页面或重启 DSH。新版不会创建 `dsh-job-insight-overlay`。
 - **服务连接失败**：查看 `%DSH_HOME%\job-insight\service.log`；确认 Node 服务能启动、8787 起至少 40 个端口内有空闲端口。错误态点“重试”会立即重新探测；Host 也会在约 15 秒后自动再尝试启动。
 - **MongoDB 未启动**：在初始化向导点「测试连接」或按提示启动/安装；HTTP 服务本身仍会启动并显示向导。
