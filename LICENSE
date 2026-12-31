@@ -2,6 +2,10 @@ Job Insight Noncommercial License 1.0
 
 Required Notice: Copyright (c) 2026 trun2DustSankInCity (https://github.com/trun2DustSankInCity)
 
+Scope: This license applies to the original code and documentation of
+dsh-job-insight. Third-party components remain under their own licenses;
+see THIRD_PARTY_NOTICES.md and THIRD_PARTY_LICENSES/.
+
 This Software is licensed under the PolyForm Noncommercial License 1.0.0
 reproduced below, subject to the Additional Condition at the end of this file.
 If you do not accept the Additional Condition, you have no license to use the

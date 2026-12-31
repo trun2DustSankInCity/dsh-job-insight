@@ -37,7 +37,7 @@
 - DSH `0.4.0-rc.1`（`engines.dsh: ^0.4.0-rc.1`）
 - Node.js 22+（DSH 桌面端自带运行时可复用；独立运行需要 Node）
 - Python 3.11+（简历 PDF/DOCX 解析、职位采集与向量化）
-  - 依赖包括 `pypdf`、`pymupdf`、`python-docx`、`requests`、`playwright`、`openai`、`pymongo`、`beautifulsoup4`、`chromadb`、`sentence-transformers`
+  - 依赖包括 `pypdf`、`pdfminer.six`、`python-docx`、`requests`、`playwright`、`openai`、`pymongo`、`beautifulsoup4`、`chromadb`、`sentence-transformers`
 - MongoDB（本机 `mongodb://127.0.0.1:27017/job_data`；首次可用向导下载安装）
 
 ## 安装
@@ -60,7 +60,7 @@ dsh plugin --profile desktop add "D:\path\to\dsh-job-insight"
 
 ```powershell
 npm pack
-dsh plugin --profile desktop add ".\dsh-job-insight-0.3.4.tgz"
+dsh plugin --profile desktop add ".\dsh-job-insight-0.3.5.tgz"
 ```
 
 离线包也可以直接在 DSH 插件管理器中选择添加本地文件。

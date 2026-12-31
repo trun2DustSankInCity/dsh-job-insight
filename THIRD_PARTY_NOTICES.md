@@ -6,7 +6,7 @@
 
 ## 一、前端编译产物
 
-`service/portal-dist/assets/` 下的编译产物包含以下开源库（打包压缩后名称可能不可见；版本以构建时锁定为准，源码中不包含这些库的源码仓库）：
+`service/portal-dist/assets/` 下的编译产物包含以下开源库。版本依据原 `job-insight-portal` 前端构建时的 `package-lock.json` 与已安装依赖核对（2026-12-31）：Vue 3.5.47、Vue Router 4.6.5、Element Plus 2.14.10、@element-plus/icons-vue 2.3.2、Apache ECharts 5.6.0、zrender 5.6.1、dayjs 1.11.23、lodash/lodash-es 4.18.1、lodash-unified 1.0.3、normalize-wheel-es 1.2.0、async-validator 4.2.5、@ctrl/tinycolor 4.3.2、@floating-ui/core 与 dom 1.8.1、@popperjs/core 2.11.8、@vueuse/core 15.0.0。
 
 | 组件 | 用途 | 许可证 |
 | --- | --- | --- |
@@ -18,12 +18,12 @@
 | zrender | ECharts 渲染引擎 | BSD-3-Clause |
 | dayjs | 日期处理 | MIT |
 | lodash / lodash-unified | 工具函数 | MIT |
-| normalize-wheel-es | 滚动处理 | MIT |
+| normalize-wheel-es | 滚动处理 | BSD-3-Clause |
 | async-validator | 表单校验 | MIT |
 | @ctrl/tinycolor | 颜色处理 | MIT |
 | @floating-ui / @popperjs | 定位计算 | MIT |
 
-以及这些组件各自依赖的其他小型工具库（通常为 MIT / ISC / BSD）。相应许可证全文可在各组件官方仓库中查看。构建产物中保留了部分库的 `@license` 注释。
+以及这些组件各自依赖的其他小型工具库（通常为 MIT / ISC / BSD）。完整许可证文本、版权声明与 Apache ECharts NOTICE 见 [THIRD_PARTY_LICENSES/frontend-npm.txt](THIRD_PARTY_LICENSES/frontend-npm.txt)。其中 `@vue/devtools-api@6.6.4` 与 `lodash-unified@1.0.3` 的安装包未附 LICENSE 文件，`package.json` 声明为 MIT，作者与许可证信息已在汇总文件中注明，原始文本可在各上游仓库核对。
 
 ## 二、Node.js 后端依赖
 
@@ -46,7 +46,7 @@ Python 依赖**不随仓库打包**，需要用户按 README / 初始化向导�
 | 组件 | 用途 | 许可证（参考） |
 | --- | --- | --- |
 | pypdf | PDF 文本解析 | BSD-3-Clause |
-| PyMuPDF（fitz） | PDF 解析（备用） | AGPL-3.0 或商业授权 |
+| pdfminer.six | PDF 版面（坐标/字号）解析 | MIT |
 | python-docx | DOCX 解析 | MIT |
 | requests | HTTP 请求 | Apache-2.0 |
 | beautifulsoup4 | HTML 解析 | MIT |
@@ -56,7 +56,7 @@ Python 依赖**不随仓库打包**，需要用户按 README / 初始化向导�
 | chromadb | 本地向量库 | Apache-2.0 |
 | sentence-transformers | 本地向量模型 | Apache-2.0 |
 
-注意：**PyMuPDF 通常按 AGPL-3.0 授权**（也可向其作者购买商业许可）。如果你将本项目与 PyMuPDF 一起分发或提供网络服务，需要自行评估 AGPL-3.0 的合规义务；本项目不代为授权。`sentence-transformers` 默认模型 `all-MiniLM-L6-v2` 的模型权重也有其各自的许可（模型卡通常标注 Apache-2.0，请以实际下载源为准）。
+说明：本项目源码与打包产物不再导入或要求 PyMuPDF（其常见授权为 AGPL-3.0 或商业授权）；PDF 文本使用 `pypdf`，PDF 版面使用 `pdfminer.six`（两者均为宽松许可）。Python 依赖不随仓库或插件包打包，由用户在本机安装，各包自带其许可证文本；`sentence-transformers` 默认模型 `all-MiniLM-L6-v2` 的模型权重也有其各自许可（模型卡通常标注 Apache-2.0，请以实际下载源为准）。
 
 ## 四、游戏 IP 素材声明
 

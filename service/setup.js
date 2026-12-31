@@ -67,14 +67,14 @@ function getPythonInfo() {
     }
   }
   const version = String((r.stdout || r.stderr || '')).trim();
-  const checkArgs = ['-c', 'import importlib.util,json;print(json.dumps({k: bool(importlib.util.find_spec(m)) for k,m in [("pypdf","pypdf"),("fitz","pymupdf"),("docx","docx"),("requests","requests"),("playwright","playwright"),("openai","openai"),("pymongo","pymongo"),("bs4","bs4"),("chromadb","chromadb"),("sentence_transformers","sentence_transformers")]}))'];
+  const checkArgs = ['-c', 'import importlib.util,json;print(json.dumps({k: bool(importlib.util.find_spec(m)) for k,m in [("pypdf","pypdf"),("pdfminer","pdfminer.six"),("docx","docx"),("requests","requests"),("playwright","playwright"),("openai","openai"),("pymongo","pymongo"),("bs4","bs4"),("chromadb","chromadb"),("sentence_transformers","sentence_transformers")]}))'];
   const args = cmd === 'py' ? ['-3', ...checkArgs] : checkArgs;
   const r2 = spawnSync(cmd, args, { encoding: 'utf8', windowsHide: true, timeout: 8000 });
   let missing = [];
   if (r2.status === 0) {
     try { const o = JSON.parse(String(r2.stdout || '{}').trim().split(/\r?\n/).pop()); missing = Object.keys(o).filter(k => !o[k]); } catch { missing = []; }
   }
-  return { found: true, command: cmd, version, ok: missing.length === 0, missing, packages: ['pypdf', 'pymupdf', 'python-docx', 'requests', 'playwright'].filter(p => (p === 'pypdf' ? missing.includes('pypdf') : p === 'pymupdf' ? missing.includes('fitz') : p === 'python-docx' ? missing.includes('docx') : missing.includes(p))) };
+  return { found: true, command: cmd, version, ok: missing.length === 0, missing, packages: ['pypdf', 'pdfminer.six', 'python-docx', 'requests', 'playwright'].filter(p => (p === 'pypdf' ? missing.includes('pypdf') : p === 'pdfminer.six' ? missing.includes('pdfminer') : p === 'python-docx' ? missing.includes('docx') : missing.includes(p))) };
 }
 
 function getHardwareInfo() {

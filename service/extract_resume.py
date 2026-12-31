@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """从上传的简历文件提取文本与版面布局坐标，输出到 stdout（UTF-8）。
+PDF 文本使用 pypdf（BSD-3-Clause）；PDF 版面使用 pdfminer.six（MIT）。
 用法：
   python extract_resume.py <file>          # 纯文本
   python extract_resume.py --json <file>   # JSON: {text, layout:{format, lines:[{page,x,y,x1,y1,size,bold,style,text}]}}
@@ -10,16 +11,17 @@ def extract_plain(path):
     ext = os.path.splitext(path)[1].lower()
     if ext == ".pdf":
         try:
-            import pymupdf
-            doc = pymupdf.open(path)
-            parts = []
-            for page in doc:
-                parts.append(page.get_text("text") or "")
-            return "\n".join(parts)
-        except Exception:
             from pypdf import PdfReader
             reader = PdfReader(path)
-            return "\n".join((page.extract_text() or "") for page in reader.pages)
+            parts = [(page.extract_text() or "") for page in reader.pages]
+            text = "\n".join(parts)
+            if text.strip():
+                return text
+        except Exception:
+            pass
+        # 宽松许可的备用提取路径；两者都无法读取时让异常交给调用方处理。
+        from pdfminer.high_level import extract_text
+        return extract_text(path)
     if ext == ".docx":
         import docx
         doc = docx.Document(path)
@@ -35,33 +37,52 @@ def extract_plain(path):
             return f.read()
     raise ValueError("unsupported file type: " + ext)
 
+def _iter_pdf_text_lines(obj):
+    """递归收集 pdfminer 版面树中的文本行。"""
+    from pdfminer.layout import LTPage, LTTextLine, LTTextContainer, LTFigure
+    if isinstance(obj, LTTextLine):
+        yield obj
+        return
+    if isinstance(obj, (LTPage, LTTextContainer, LTFigure)):
+        for child in obj:
+            if isinstance(child, LTTextLine):
+                yield child
+            elif isinstance(child, (LTPage, LTTextContainer, LTFigure)):
+                yield from _iter_pdf_text_lines(child)
+
+
 def pdf_layout(path):
-    import pymupdf
-    doc = pymupdf.open(path)
+    from pdfminer.high_level import extract_pages
+    from pdfminer.layout import LAParams, LTChar
+    laparams = LAParams(line_margin=0.5, char_margin=2.0, word_margin=0.1, boxes_flow=None)
     lines = []
-    for pno, page in enumerate(doc, 1):
-        d = page.get_text("dict")
-        for block in d.get("blocks", []):
-            if block.get("type") != 0:
+    for pno, page in enumerate(extract_pages(path, laparams=laparams), 1):
+        page_height = float(getattr(page, "height", 0) or 0)
+        for ln in _iter_pdf_text_lines(page):
+            text = "".join(c.get_text() if hasattr(c, "get_text") else str(c) for c in ln).strip()
+            if not text:
                 continue
-            for ln in block.get("lines", []):
-                spans = ln.get("spans", [])
-                text = "".join(s.get("text", "") for s in spans).strip()
-                if not text:
-                    continue
-                bbox = ln.get("bbox", [0, 0, 0, 0])
-                size = max([s.get("size", 0) for s in spans] or [0])
-                bold = any(bool(s.get("flags", 0) & 16) for s in spans)
-                lines.append({
-                    "page": pno,
-                    "x": round(float(bbox[0]), 1),
-                    "y": round(float(bbox[1]), 1),
-                    "x1": round(float(bbox[2]), 1),
-                    "y1": round(float(bbox[3]), 1),
-                    "size": round(float(size), 1),
-                    "bold": bool(bold),
-                    "text": text[:500],
-                })
+            chars = [c for c in ln if isinstance(c, LTChar)]
+            bbox = ln.bbox
+            size = max([float(c.size) for c in chars] or [0])
+            fontnames = " ".join(str(getattr(c, "fontname", "")) for c in chars).lower()
+            bold = any(k in fontnames for k in ("bold", "black", "heavy", "semibold", "demi"))
+            if page_height:
+                top = page_height - float(bbox[3])
+                bottom = page_height - float(bbox[1])
+            else:
+                top = float(bbox[1])
+                bottom = float(bbox[3])
+            lines.append({
+                "page": pno,
+                "x": round(float(bbox[0]), 1),
+                "y": round(top, 1),
+                "x1": round(float(bbox[2]), 1),
+                "y1": round(bottom, 1),
+                "size": round(float(size), 1),
+                "bold": bool(bold),
+                "text": text[:500],
+            })
     lines.sort(key=lambda l: (l["page"], round(l["y"] / 8) * 8, l["x"]))
     return {"format": "pdf", "lines": lines}
 

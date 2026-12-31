@@ -408,7 +408,7 @@ app.get('/api/health', (req, res) => {
   res.json({
     ok: mongoose.connection.readyState === 1,
     service: 'dsh-job-insight',
-    version: process.env.JOB_INSIGHT_VERSION || '0.3.4',
+    version: process.env.JOB_INSIGHT_VERSION || '0.3.5',
     protocol: 2,
     pid: process.pid,
     db: ['disconnected', 'connected', 'connecting', 'disconnecting'][mongoose.connection.readyState] || 'unknown',
