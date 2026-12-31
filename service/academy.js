@@ -1100,19 +1100,59 @@ function weightedMastery(attempts, nowMs = Date.now()) {
   }
   return sw > 0 ? Math.round(100 * sws / sw) : 0;
 }
+// 能力评估先按题目去重：同一道题只取最后一次提交，重复练习不会重复加分。
+function latestAttemptsByQuestion(attempts) {
+  const latest = new Map();
+  for (const a of (Array.isArray(attempts) ? attempts : [])) {
+    if (!a || typeof a !== 'object') continue;
+    const key = String(a.questionId || a.attemptId || '');
+    if (!key) continue;
+    const t = new Date(a.submittedAt).getTime();
+    const ts = Number.isFinite(t) ? t : 0;
+    const prev = latest.get(key);
+    if (!prev) { latest.set(key, a); continue; }
+    const pt = new Date(prev.submittedAt).getTime();
+    const pts = Number.isFinite(pt) ? pt : 0;
+    if (ts > pts || (ts === pts && String(a.attemptId || '') > String(prev.attemptId || ''))) latest.set(key, a);
+  }
+  return [...latest.values()];
+}
+
+// 综合能力值：先算去重后的加权得分，再向保守先验（40 分）按样本量收缩。
+// 覆盖题目越少，分数越接近先验；重复做同一道题不会增加样本量。
+const ABILITY_PRIOR = 40;
+const ABILITY_PRIOR_WEIGHT = 4;
+function abilityStats(attempts, nowMs = Date.now()) {
+  const list = Array.isArray(attempts) ? attempts : [];
+  const unique = latestAttemptsByQuestion(list);
+  const n = unique.length;
+  const rawMastery = weightedMastery(unique, nowMs);
+  const mastery = n
+    ? Math.round((rawMastery * n + ABILITY_PRIOR * ABILITY_PRIOR_WEIGHT) / (n + ABILITY_PRIOR_WEIGHT))
+    : 0;
+  const correct = unique.filter((a) => a && a.correct).length;
+  const accuracy = n ? Math.round(100 * correct / n) : 0;
+  const confidence = Math.min(100, n * 10);
+  return {
+    mastery, rawMastery, attempts: list.length, questions: n,
+    correct, accuracy, confidence, level: skillLevel(n, mastery),
+  };
+}
 function skillLevel(attempts, mastery) {
-  if (!attempts) return '待评估';
-  if (attempts < 2) return '初步';
-  if (mastery >= 80 && attempts >= 8) return '熟练';
-  if (mastery >= 60) return '进阶';
-  if (mastery >= 40) return '基础';
-  return '入门';
+  const n = Array.isArray(attempts) ? latestAttemptsByQuestion(attempts).length : (Number(attempts) || 0);
+  if (!n) return '待评估';
+  const m = Number(mastery) || 0;
+  const base = m < 40 ? '入门' : (m < 60 ? '基础' : (m < 80 ? '进阶' : '熟练'));
+  // 评级还要看覆盖了多少道不同的题：题量越少，评级上限越低；小题库最多只能到基础/进阶。
+  const cap = n < 3 ? '初步' : (n < 6 ? '基础' : (n < 10 ? '进阶' : '熟练'));
+  const rank = { '待评估': 0, '初步': 1, '入门': 2, '基础': 3, '进阶': 4, '熟练': 5 };
+  return rank[base] <= rank[cap] ? base : cap;
 }
 function skillTrend(attempts, nowMs) {
   const DAY = 86400000;
   const recent = [];
   const prior = [];
-  for (const a of attempts || []) {
+  for (const a of latestAttemptsByQuestion(attempts || [])) {
     const t = new Date(a.submittedAt).getTime();
     if (!Number.isFinite(t)) continue;
     if (t >= nowMs - 7 * DAY && t <= nowMs + 60000) recent.push(a);
@@ -1140,6 +1180,8 @@ function battleRank(power) {
 function battleMetricsForRole(role, attempts, nowMs = Date.now()) {
   const list = Array.isArray(attempts) ? attempts : [];
   const total = list.length;
+  const uniqueList = latestAttemptsByQuestion(list);
+  const uniqueTotal = uniqueList.length;
   const roleId = (role && role.roleId) || '';
   const title = (role && role.title) || '';
   const emptyStats = { attack: 0, accuracy: 0, endurance: 0, technique: 0, challenge: 0, burst: 0 };
@@ -1161,46 +1203,47 @@ function battleMetricsForRole(role, attempts, nowMs = Date.now()) {
   let scoreSum = 0;
   let diffSum = 0;
   for (const a of list) {
-    const raw = Number(a.score);
-    scoreSum += Number.isFinite(raw) ? Math.min(1, Math.max(0, raw)) : (a.correct ? 1 : 0);
-    diffSum += a.difficulty === 'hard' ? 3 : a.difficulty === 'easy' ? 1 : 1.5;
     for (const tag of (Array.isArray(a.skillTags) ? a.skillTags : [])) {
       const entry = addSkill(tag);
       if (entry) entry.attempts.push(a);
     }
   }
-  const allSkills = [...skillMap.values()].map((e) => ({
-    name: e.name,
-    mastery: weightedMastery(e.attempts, nowMs),
-    attempts: e.attempts.length,
-  }));
-  const attemptedSkills = allSkills.filter((s) => s.attempts > 0)
-    .sort((a, b) => (b.attempts - a.attempts) || (b.mastery - a.mastery));
-  const unattemptedSkills = allSkills.filter((s) => s.attempts === 0);
+  for (const a of uniqueList) {
+    const raw = Number(a.score);
+    scoreSum += Number.isFinite(raw) ? Math.min(1, Math.max(0, raw)) : (a.correct ? 1 : 0);
+    diffSum += a.difficulty === 'hard' ? 3 : a.difficulty === 'easy' ? 1 : 1.5;
+  }
+  const allSkills = [...skillMap.values()].map((e) => ({ name: e.name, ...abilityStats(e.attempts, nowMs) }));
+  const attemptedSkills = allSkills.filter((s) => s.questions > 0)
+    .sort((a, b) => (b.questions - a.questions) || (b.mastery - a.mastery));
+  const unattemptedSkills = allSkills.filter((s) => s.questions === 0);
   const radarSkills = [...attemptedSkills, ...unattemptedSkills].slice(0, 6);
   const skillCount = allSkills.length;
   const practicedSkills = attemptedSkills.length;
   if (!total) {
     return {
-      roleId, title, power: 0, rank: '未觉醒', attempts: 0, accuracy: 0, mastery: 0,
+      roleId, title, power: 0, rank: '未觉醒', attempts: 0, questions: 0, accuracy: 0, mastery: 0,
+      rawMastery: 0, level: '待评估', confidence: 0,
       stats: emptyStats, topSkills: [], radarSkills, skillCount, practicedSkills,
     };
   }
-  const mastery = weightedMastery(list, nowMs);
-  const accuracy = accuracyPercent(list);
+  const roleStats = abilityStats(list, nowMs);
+  const mastery = roleStats.mastery;
+  const accuracy = roleStats.accuracy;
   const roleSkillCount = Array.isArray(role && role.skills) ? role.skills.length : 0;
   const skillBase = Math.max(roleSkillCount, attemptedSkills.length, 1);
-  const endurance = Math.min(100, Math.round(Math.sqrt(total) * 28));
+  const endurance = Math.min(100, Math.round(Math.sqrt(uniqueTotal) * 28));
   const technique = Math.min(100, Math.round(100 * practicedSkills / skillBase));
-  const challenge = Math.min(100, Math.round(((diffSum / total - 1) / 2) * 100));
-  const burst = Math.round(Math.min(100, (scoreSum / total) * 100));
-  const experience = Math.min(1, Math.sqrt(total / 10));
+  const challenge = uniqueTotal ? Math.min(100, Math.round(((diffSum / uniqueTotal - 1) / 2) * 100)) : 0;
+  const burst = uniqueTotal ? Math.round(Math.min(100, (scoreSum / uniqueTotal) * 100)) : 0;
+  const experience = Math.min(1, Math.sqrt(uniqueTotal / 10));
   const raw = 200 + mastery * 10 * experience + accuracy * 8 * experience
     + endurance * 4 + technique * 5 + challenge * 5 + burst * 5;
   const power = Math.round(raw * 10);
-  const topSkills = [...attemptedSkills].sort((a, b) => (b.mastery - a.mastery) || (b.attempts - a.attempts)).slice(0, 5);
+  const topSkills = [...attemptedSkills].sort((a, b) => (b.mastery - a.mastery) || (b.questions - a.questions)).slice(0, 5);
   return {
-    roleId, title, power, rank: battleRank(power), attempts: total, accuracy, mastery,
+    roleId, title, power, rank: battleRank(power), attempts: total, questions: roleStats.questions,
+    accuracy, mastery, rawMastery: roleStats.rawMastery, level: roleStats.level, confidence: roleStats.confidence,
     stats: { attack: mastery, accuracy, endurance, technique, challenge, burst },
     topSkills, radarSkills, skillCount, practicedSkills,
   };
@@ -2990,13 +3033,11 @@ async function buildWeeklyStats(attempts) {
   const allSkills = [];
   for (const [k, name] of skillNames) {
     const sk = attempts.filter((a) => (Array.isArray(a.skillTags) ? a.skillTags : []).some((t) => String(t).toLowerCase() === k));
-    const c = sk.filter((a) => a.correct).length;
-    const mastery = weightedMastery(sk, nowMs);
-    allSkills.push({ name, attempts: sk.length, correct: c, accuracy: sk.length ? Math.round(100 * c / sk.length) : 0, mastery });
+    allSkills.push({ name, ...abilityStats(sk, nowMs) });
   }
-  allSkills.sort((a, b) => (b.attempts - a.attempts) || (b.mastery - a.mastery) || a.name.localeCompare(b.name, 'zh'));
-  const topSkills = [...allSkills].filter((s) => s.attempts >= 2).sort((a, b) => (b.mastery - a.mastery) || (b.attempts - a.attempts)).slice(0, 4).map((s) => s.name);
-  const weakSkills = [...allSkills].filter((s) => s.mastery < 60).sort((a, b) => (a.mastery - b.mastery) || (b.attempts - a.attempts)).slice(0, 4).map((s) => s.name);
+  allSkills.sort((a, b) => (b.questions - a.questions) || (b.mastery - a.mastery) || a.name.localeCompare(b.name, 'zh'));
+  const topSkills = [...allSkills].filter((s) => s.questions >= 2).sort((a, b) => (b.mastery - a.mastery) || (b.questions - a.questions)).slice(0, 4).map((s) => s.name);
+  const weakSkills = [...allSkills].filter((s) => s.mastery < 60).sort((a, b) => (a.mastery - b.mastery) || (b.questions - a.questions)).slice(0, 4).map((s) => s.name);
   const kindsMap = new Map();
   for (const a of attempts) kindsMap.set(a.kind || 'other', (kindsMap.get(a.kind || 'other') || 0) + 1);
   return {
@@ -3378,6 +3419,7 @@ export function registerAcademyRoutes(app, deps = {}) {
     const cMap = new Map(cCounts.map((x) => [x._id, x.n]));
     return roles.map((r) => {
       const as = byRole.get(r.roleId) || [];
+      const st = abilityStats(as, nowMs);
       let last = 0;
       for (const a of as) { const t = new Date(a.submittedAt).getTime(); if (Number.isFinite(t) && t > last) last = t; }
       return {
@@ -3388,8 +3430,11 @@ export function registerAcademyRoutes(app, deps = {}) {
           courses: cMap.get(r.roleId) || 0,
           questions: qMap.get(r.roleId) || 0,
           attempts: as.length,
-          accuracy: accuracyPercent(as),
-          mastery: weightedMastery(as, nowMs),
+          practicedQuestions: st.questions,
+          accuracy: st.accuracy,
+          mastery: st.mastery,
+          level: st.level,
+          confidence: st.confidence,
           lastAttemptAt: last ? iso(last) : null,
         },
       };
@@ -5082,6 +5127,7 @@ export function registerAcademyRoutes(app, deps = {}) {
       if (dk === todayKey) todayAttempts += 1;
       if (getWeekKey(d) === currentWeekKey) weekAttempts += 1;
     }
+    const overallAbility = abilityStats(attempts, nowMs);
     const stats = {
       roles: roles.length,
       questions: questions.length,
@@ -5090,6 +5136,10 @@ export function registerAcademyRoutes(app, deps = {}) {
       studyDays: studyDaySet.size,
       todayAttempts,
       weekAttempts,
+      practicedQuestions: overallAbility.questions,
+      abilityMastery: overallAbility.mastery,
+      abilityLevel: overallAbility.level,
+      abilityConfidence: overallAbility.confidence,
     };
 
     const attemptsByRole = new Map();
@@ -5100,7 +5150,11 @@ export function registerAcademyRoutes(app, deps = {}) {
     }
     const roleSummaries = roles.map((r) => {
       const as = attemptsByRole.get(r.roleId) || [];
-      return { roleId: r.roleId, title: r.title || '', attempts: as.length, accuracy: accuracyPercent(as), mastery: weightedMastery(as, nowMs) };
+      const st = abilityStats(as, nowMs);
+      return {
+        roleId: r.roleId, title: r.title || '', attempts: as.length, questions: st.questions,
+        accuracy: st.accuracy, mastery: st.mastery, level: st.level, confidence: st.confidence,
+      };
     });
 
     const skillMap = new Map(); // lower -> display
@@ -5117,18 +5171,13 @@ export function registerAcademyRoutes(app, deps = {}) {
     const skills = [];
     for (const [k, name] of skillMap) {
       const sk = attempts.filter((a) => (Array.isArray(a.skillTags) ? a.skillTags : []).some((t) => String(t).toLowerCase() === k));
-      const att = sk.length;
-      const corr = sk.filter((a) => a.correct).length;
-      const mastery = weightedMastery(sk, nowMs);
+      const st = abilityStats(sk, nowMs);
       skills.push({
-        name, attempts: att, correct: corr,
-        accuracy: att ? Math.round(100 * corr / att) : 0,
-        mastery, level: skillLevel(att, mastery),
-        confidence: Math.min(100, att * 10),
+        name, ...st,
         trend: skillTrend(sk, nowMs),
       });
     }
-    skills.sort((a, b) => (b.attempts - a.attempts) || (b.mastery - a.mastery) || a.name.localeCompare(b.name, 'zh'));
+    skills.sort((a, b) => (b.questions - a.questions) || (b.mastery - a.mastery) || a.name.localeCompare(b.name, 'zh'));
 
     const dailyMap = new Map();
     for (let i = 13; i >= 0; i -= 1) {
@@ -5160,8 +5209,8 @@ export function registerAcademyRoutes(app, deps = {}) {
     }));
 
     const weakSkills = skills
-      .filter((s) => s.attempts > 0 && s.mastery < 60)
-      .sort((a, b) => (a.mastery - b.mastery) || (b.attempts - a.attempts))
+      .filter((s) => s.questions > 0 && s.mastery < 60)
+      .sort((a, b) => (a.mastery - b.mastery) || (b.questions - a.questions))
       .slice(0, 6)
       .map((s) => s.name);
 
@@ -5315,7 +5364,7 @@ export function registerAcademyRoutes(app, deps = {}) {
 // 便于单元测试与排查导出内部纯函数（不属于路由契约）
 export const __academyInternals = {
   getWeekKey, weekRange, normalizeWeekKey, normalizeQuestionFields, normalizeGeneratedExercise,
-  sanitizeQuestion, fullQuestion, gradeAnswer, weightedMastery, skillLevel, skillTrend,
+  sanitizeQuestion, fullQuestion, gradeAnswer, weightedMastery, latestAttemptsByQuestion, abilityStats, skillLevel, skillTrend,
   normalizeOutput, shortSimilarity, normalizeOutline, normalizeLessonContent, normalizeReportContent,
   ruleBasedReport, defaultSkillsForRole, extractSkillsFromText, deriveRoleTitles, stripHtml,
   providerChain, accuracyPercent, normalizeTF, normalizeKind, normalizeTests, normalizeOptions,
