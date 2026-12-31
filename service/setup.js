@@ -67,7 +67,7 @@ function getPythonInfo() {
     }
   }
   const version = String((r.stdout || r.stderr || '')).trim();
-  const checkArgs = ['-c', 'import importlib.util,json;print(json.dumps({k: bool(importlib.util.find_spec(m)) for k,m in [("pypdf","pypdf"),("pdfminer","pdfminer.six"),("docx","docx"),("requests","requests"),("playwright","playwright"),("openai","openai"),("pymongo","pymongo"),("bs4","bs4"),("chromadb","chromadb"),("sentence_transformers","sentence_transformers")]}))'];
+  const checkArgs = ['-c', 'import importlib.util,json;print(json.dumps({k: bool(importlib.util.find_spec(m)) for k,m in [("pypdf","pypdf"),("pdfminer","pdfminer"),("docx","docx"),("requests","requests"),("playwright","playwright"),("openai","openai"),("pymongo","pymongo"),("bs4","bs4"),("chromadb","chromadb"),("sentence_transformers","sentence_transformers")]}))'];
   const args = cmd === 'py' ? ['-3', ...checkArgs] : checkArgs;
   const r2 = spawnSync(cmd, args, { encoding: 'utf8', windowsHide: true, timeout: 8000 });
   let missing = [];
