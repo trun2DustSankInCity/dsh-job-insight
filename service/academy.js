@@ -206,6 +206,19 @@ const LearningAttempt = defineModel('LearningAttempt', 'learning_attempts', {
   submittedAt: { type: Date, default: Date.now, index: true },
 });
 
+// 错题 AI 解析缓存：按「最近一次错误作答」的 attemptId 缓存，重新作答后自然失效
+const LearningAnalysis = defineModel('LearningAnalysis', 'learning_analyses', {
+  analysisKey: { type: String, required: true, unique: true, index: true },
+  attemptId: { type: String, default: '', index: true },
+  questionId: { type: String, default: '', index: true },
+  roleId: { type: String, default: '', index: true },
+  provider: { type: String, default: '' },
+  model: { type: String, default: '' },
+  analysis: { type: mongoose.Schema.Types.Mixed, default: null },
+  createdAt: { type: Date, default: Date.now },
+  updatedAt: { type: Date, default: Date.now },
+});
+
 const LearningLessonProgress = defineModel('LearningLessonProgress', 'learning_lesson_progress', {
   lessonId: { type: String, required: true, unique: true, index: true },
   roleId: { type: String, default: '', index: true },
@@ -824,6 +837,74 @@ function fullQuestion(q) {
     referenceAnswer: q.referenceAnswer || '',
     keywords: Array.isArray(q.keywords) ? q.keywords : [],
     codeSolution: q.codeSolution || '',
+  };
+}
+
+async function latestAttemptsForQuestions(questionIds) {
+  const ids = Array.isArray(questionIds) ? [...new Set(questionIds.filter(Boolean))] : [];
+  const map = new Map();
+  if (!ids.length) return map;
+  const rows = await LearningAttempt.aggregate([
+    { $match: { questionId: { $in: ids } } },
+    { $sort: { submittedAt: -1, _id: -1 } },
+    {
+      $group: {
+        _id: '$questionId',
+        attemptId: { $first: '$attemptId' },
+        correct: { $first: '$correct' },
+        score: { $first: '$score' },
+        userAnswer: { $first: '$userAnswer' },
+        submittedAt: { $first: '$submittedAt' },
+        attempts: { $sum: 1 },
+      },
+    },
+  ]);
+  for (const row of rows) {
+    if (row && row._id) map.set(String(row._id), row);
+  }
+  return map;
+}
+
+function attemptAnswerText(raw) {
+  if (raw === null || raw === undefined || raw === '') return '（空）';
+  if (Array.isArray(raw)) return raw.map((x) => String(x)).join('、');
+  if (typeof raw === 'object') {
+    try { return JSON.stringify(raw); } catch { return String(raw); }
+  }
+  return String(raw);
+}
+
+function normalizeWrongAnalysis(data) {
+  const src = data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+  const summary = rawText(src.summary || src.verdict || src.errorSummary, 500);
+  const mistake = rawText(src.mistake || src.whereWrong || src.explanation || src.analysis, 4000);
+  const normalizeItems = (v) => {
+    const arr = Array.isArray(v) ? v : (typeof v === 'string' ? v.split(/\n+/) : []);
+    const out = [];
+    for (const item of arr) {
+      let s = '';
+      if (typeof item === 'string' || typeof item === 'number') s = String(item);
+      else if (item && typeof item === 'object') {
+        const name = rawText(item.name || item.title || item.knowledge || item.point, 120);
+        const desc = rawText(item.description || item.detail || item.explanation || item.content || item.advice, 400);
+        s = [name, desc].filter(Boolean).join('：');
+      }
+      s = clip(s.replace(/^(\d+[\.、\)）]|[-*•·])\s*/, ''), 400);
+      if (s) out.push(s);
+      if (out.length >= 8) break;
+    }
+    return out;
+  };
+  const missingKnowledge = normalizeItems(src.missingKnowledge || src.missing || src.knowledgeGaps);
+  const improvement = normalizeItems(src.improvement || src.advice || src.howToImprove || src.suggestions);
+  const keyPoints = normalizeItems(src.keyPoints || src.takeaways || src.keyTakeaways);
+  if (!mistake && !summary && !missingKnowledge.length) return null;
+  return {
+    summary: summary || clip(mistake, 200),
+    mistake: mistake || summary,
+    missingKnowledge: missingKnowledge.slice(0, 6),
+    improvement: improvement.slice(0, 6),
+    keyPoints: keyPoints.slice(0, 5),
   };
 }
 
@@ -2493,6 +2574,41 @@ function buildAskPrompt(context, question) {
   ].join('\n');
 }
 
+function buildWrongAnalysisPrompt(roleTitle, q, attempt) {
+  const kind = q.kind || 'single';
+  const options = Array.isArray(q.options) && q.options.length
+    ? '\n选项：' + q.options.map((o) => `${o.key}. ${o.text}`).join('；') : '';
+  let correct = '';
+  if (kind === 'code') {
+    correct = rawText(q.codeSolution || q.referenceAnswer || '', 2500);
+  } else if (kind === 'short') {
+    correct = rawText(q.referenceAnswer || q.answer || q.explanation || '', 2000);
+  } else {
+    correct = answerText(q) || rawText(q.referenceAnswer || '', 1500);
+  }
+  const userAns = clip(attemptAnswerText(attempt && attempt.userAnswer), 2500);
+  const tags = Array.isArray(q.skillTags) ? q.skillTags.join('、') : '';
+  return [
+    '你是严谨的中文错题教练。请基于以下题目、学习者作答与正确答案，给出具体、可执行的中文错题解析。只输出 JSON 对象，不要 Markdown、不要多余文字。',
+    roleTitle ? `目标岗位：${clip(roleTitle, 80)}` : '',
+    `知识点标签：${tags || '（未标注）'}`,
+    `题型：${kind}`,
+    `题目：\n${clip(q.stem || '', 4500)}${options}`,
+    `正确答案/参考答案：\n${correct || '（未提供，请根据题目准确作答）'}`,
+    q.explanation ? `题目原有解析：\n${clip(q.explanation, 1800)}` : '',
+    `学习者答案：\n${userAns}`,
+    `判定：回答错误${attempt && Number.isFinite(Number(attempt.score)) ? `（得分 ${round4(attempt.score)}）` : ''}`,
+    '输出要求：',
+    '1. summary：一句话指出最核心的错误原因。',
+    '2. mistake：详细解释错在哪里，对比学习者答案与正确答案，说明正确推理过程和关键区别，不要泛泛而谈。',
+    '3. missingKnowledge：字符串数组（每项为字符串，不要对象），列出 2-5 个缺少或混淆的知识点，格式“知识点名称：简短准确说明”。',
+    '4. improvement：字符串数组，给出 3-5 条具体可执行的加强方法（练什么、怎么练、如何自检）。',
+    '5. keyPoints：字符串数组，列出 2-4 条需要记住的关键点或易错提醒。',
+    '准确性要求：技术表述必须严谨；不确定时宁可不写，不要编造；不要把“提升声明”和“初始化/可访问性”混为一谈。',
+    '只输出 JSON：{"summary":"...","mistake":"...","missingKnowledge":["..."],"improvement":["..."],"keyPoints":["..."]}',
+  ].filter(Boolean).join('\n');
+}
+
 function buildWeeklyPrompt(stats, weekKey) {
   const slim = {
     weekKey,
@@ -2724,7 +2840,8 @@ function providerChain(kind, requested) {
   const req = String(requested || 'auto').trim().toLowerCase();
   const explicit = ['deepseek', 'local'].includes(env) ? env : (['deepseek', 'local'].includes(req) ? req : '');
   if (explicit) return [explicit];
-  return kind === 'weekly' ? ['local', 'deepseek'] : ['deepseek', 'local'];
+  // 周报与错题解析优先本地模型，失败或输出不合规时再回落到 DeepSeek
+  return kind === 'weekly' || kind === 'analysis' ? ['local', 'deepseek'] : ['deepseek', 'local'];
 }
 
 async function removeLessonDeep(lessonId) {
@@ -3821,7 +3938,7 @@ export function registerAcademyRoutes(app, deps = {}) {
         { upsert: true },
       );
     }
-    const [c, l, q, a, p, j] = await Promise.all([
+    const [c, l, q, a, p, j, _rs, an] = await Promise.all([
       LearningCourse.deleteMany({ roleId }),
       LearningLesson.deleteMany({ roleId }),
       LearningQuestion.deleteMany({ roleId }),
@@ -3829,6 +3946,7 @@ export function registerAcademyRoutes(app, deps = {}) {
       LearningLessonProgress.deleteMany({ roleId }),
       LearningJob.deleteMany({ roleId }),
       LearningResearch.deleteMany({ roleId }),
+      LearningAnalysis.deleteMany({ roleId }),
     ]);
     await LearningRole.deleteOne({ roleId });
     for (const [rid, jid] of [...activeRoleJobs.entries()]) {
@@ -3839,6 +3957,7 @@ export function registerAcademyRoutes(app, deps = {}) {
       deleted: {
         courses: c.deletedCount || 0, lessons: l.deletedCount || 0, questions: q.deletedCount || 0,
         attempts: a.deletedCount || 0, progress: p.deletedCount || 0, jobs: j.deletedCount || 0,
+        analyses: an.deletedCount || 0,
       },
     });
   }));
@@ -4017,6 +4136,122 @@ export function registerAcademyRoutes(app, deps = {}) {
     res.json({ ok: true, action, matched, modified: r.modifiedCount || 0 });
   }));
 
+  // ---- 技能专项练习 / 错题本 ----
+  app.get('/api/academy/practice/skills', wrap(async (req, res) => {
+    const roleId = clip(req.query && req.query.roleId, 80);
+    const filter = { active: { $ne: false } };
+    if (roleId) filter.roleId = roleId;
+    const questions = await LearningQuestion.find(filter, { questionId: 1, skillTags: 1 }).lean();
+    const attMap = await latestAttemptsForQuestions(questions.map((q) => q.questionId));
+    const makeBucket = (name) => ({ name, total: 0, fresh: 0, attempted: 0, wrong: 0, correct: 0 });
+    const add = (bucket, att) => {
+      bucket.total += 1;
+      if (att) {
+        bucket.attempted += 1;
+        if (att.correct === false) bucket.wrong += 1;
+        else bucket.correct += 1;
+      } else {
+        bucket.fresh += 1;
+      }
+    };
+    const skillMap = new Map();
+    const overall = makeBucket('全部技能');
+    for (const q of questions) {
+      const rawTags = Array.isArray(q.skillTags) ? q.skillTags.map((x) => clip(x, 40)).filter(Boolean) : [];
+      const uniqueTags = [];
+      const seen = new Set();
+      for (const tag of rawTags) {
+        const key = tag.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        uniqueTags.push(tag);
+      }
+      if (!uniqueTags.length) uniqueTags.push('综合');
+      const att = attMap.get(String(q.questionId));
+      add(overall, att);
+      for (const tag of uniqueTags) {
+        const key = tag.toLowerCase();
+        if (!skillMap.has(key)) skillMap.set(key, makeBucket(tag));
+        add(skillMap.get(key), att);
+      }
+    }
+    const skills = [...skillMap.values()].sort((a, b) => (b.fresh - a.fresh) || (b.total - a.total) || a.name.localeCompare(b.name, 'zh-CN'));
+    res.json({ roleId, skills, overall });
+  }));
+
+  app.post('/api/academy/practice/session', wrap(async (req, res) => {
+    const body = readBody(req);
+    const roleId = clip(body.roleId, 80);
+    const rawCount = (body.count === undefined || body.count === null || body.count === '') ? 10 : Number(body.count);
+    if (![5, 10, 15, 20].includes(rawCount)) throw bad('每次练习题数只能选择 5 / 10 / 15 / 20', 'invalid_count');
+    const mode = str(body.mode).toLowerCase() || 'new';
+    if (!['new', 'wrong'].includes(mode)) throw bad('mode 必须为 new 或 wrong', 'invalid_mode');
+    const skillRaw = clip(body.skill, 60);
+    const skill = skillRaw && !['all', '全部', '全部技能'].includes(skillRaw.toLowerCase()) ? skillRaw : '';
+    const filter = { active: { $ne: false } };
+    if (roleId) filter.roleId = roleId;
+    let questions = await LearningQuestion.find(filter).lean();
+    if (skill) {
+      const skillKey = skill.toLowerCase();
+      questions = questions.filter((q) => {
+        const tags = (Array.isArray(q.skillTags) ? q.skillTags : []).map((t) => String(t).trim()).filter(Boolean);
+        if (['综合', '未分类', '未标注'].includes(skillKey)) {
+          return tags.length === 0 || tags.some((t) => t.toLowerCase() === skillKey);
+        }
+        return tags.some((t) => t.toLowerCase() === skillKey);
+      });
+    }
+    const attMap = await latestAttemptsForQuestions(questions.map((q) => q.questionId));
+    let pool;
+    if (mode === 'new') {
+      // 新题练习：排除所有已经作答过的题目
+      pool = questions.filter((q) => !attMap.has(String(q.questionId)));
+    } else {
+      // 错题强化：只取最近一次作答仍错误的题目
+      pool = questions.filter((q) => {
+        const att = attMap.get(String(q.questionId));
+        return att && att.correct === false;
+      });
+    }
+    for (let i = pool.length - 1; i > 0; i -= 1) {
+      const j = crypto.randomInt(i + 1);
+      const tmp = pool[i]; pool[i] = pool[j]; pool[j] = tmp;
+    }
+    const available = pool.length;
+    const picked = pool.slice(0, rawCount);
+    res.json({
+      mode, skill: skill || '', roleId, requested: rawCount, returned: picked.length,
+      available, truncated: picked.length < rawCount,
+      questions: picked.map(sanitizeQuestion),
+    });
+  }));
+
+  app.get('/api/academy/practice/wrongbook', wrap(async (req, res) => {
+    const q = req.query || {};
+    const roleId = clip(q.roleId, 80);
+    const filter = { active: { $ne: false } };
+    if (roleId) filter.roleId = roleId;
+    const questions = await LearningQuestion.find(filter).lean();
+    const attMap = await latestAttemptsForQuestions(questions.map((x) => x.questionId));
+    const wrong = [];
+    for (const item of questions) {
+      const att = attMap.get(String(item.questionId));
+      if (!att || att.correct !== false) continue;
+      wrong.push({
+        ...sanitizeQuestion(item),
+        attempts: Number(att.attempts) || 0,
+        lastAttempt: {
+          attemptId: att.attemptId || '',
+          userAnswer: att.userAnswer === undefined ? null : att.userAnswer,
+          score: Number(att.score) || 0,
+          submittedAt: iso(att.submittedAt),
+        },
+      });
+    }
+    wrong.sort((a, b) => new Date(b.lastAttempt.submittedAt || 0).getTime() - new Date(a.lastAttempt.submittedAt || 0).getTime());
+    res.json({ roleId, total: wrong.length, questions: wrong });
+  }));
+
   app.get('/api/academy/questions/:questionId', wrap(async (req, res) => {
     const questionId = clip(req.params.questionId, 80);
     const row = await LearningQuestion.findOne({ questionId }).lean();
@@ -4068,6 +4303,7 @@ export function registerAcademyRoutes(app, deps = {}) {
     const questionId = clip(req.params.questionId, 80);
     const r = await LearningQuestion.deleteOne({ questionId });
     if (!r.deletedCount) throw httpError(404, 'question_not_found', '题目不存在');
+    await LearningAnalysis.deleteMany({ questionId });
     res.json({ ok: true, deleted: { question: 1 } });
   }));
 
@@ -4142,6 +4378,59 @@ export function registerAcademyRoutes(app, deps = {}) {
     if (graded.blankResults !== undefined) out.blankResults = graded.blankResults;
     if (progress) out.progress = progress;
     res.json(out);
+  }));
+
+  // ---- 错题 AI 解析（默认本地模型优先，失败/不合规时回落 DeepSeek，并按作答缓存） ----
+  app.post('/api/academy/questions/:questionId/analysis', wrap(async (req, res) => {
+    const body = readBody(req);
+    const questionId = clip(req.params.questionId, 80);
+    const q = await LearningQuestion.findOne({ questionId }).lean();
+    if (!q) throw httpError(404, 'question_not_found', '题目不存在或已被删除');
+    const attempt = await LearningAttempt.findOne({ questionId }).sort({ submittedAt: -1, _id: -1 }).lean();
+    if (!attempt) throw bad('这道题还没有作答记录，无法生成错题解析', 'no_attempt');
+    if (attempt.correct) throw bad('这道题最近一次已经答对，不在错题本中，无需生成错题解析', 'not_wrong');
+    const force = parseBool(body.force);
+    const cached = await LearningAnalysis.findOne({ analysisKey: attempt.attemptId }).lean();
+    if (cached && cached.analysis && !force) {
+      res.json({ analysis: cached.analysis, provider: cached.provider || '', model: cached.model || '', cached: true, attemptId: attempt.attemptId, questionId });
+      return;
+    }
+    const providerRaw = str(body.provider).toLowerCase() || 'auto';
+    if (body.provider !== undefined && body.provider !== '' && !['auto', 'local', 'deepseek'].includes(providerRaw)) {
+      throw bad('provider 必须为 auto / local / deepseek 之一', 'invalid_provider');
+    }
+    const provider = ['local', 'deepseek'].includes(providerRaw) ? providerRaw : 'auto';
+    const role = q.roleId ? await LearningRole.findOne({ roleId: q.roleId }, { title: 1 }).lean() : null;
+    const prompt = buildWrongAnalysisPrompt(role && role.title, q, attempt);
+    try {
+      const result = await callLLM(
+        'analysis', provider, prompt,
+        {
+          maxTokens: int(process.env.ACADEMY_ANALYSIS_MAX_TOKENS, 1500, 400, 4000),
+          timeoutMs: int(process.env.ACADEMY_ANALYSIS_TIMEOUT_MS, 60000, 5000, 180000),
+          numCtx: 8192, numPredict: int(process.env.ACADEMY_ANALYSIS_NUM_PREDICT, 900, 300, 2500),
+          localTimeoutMs: int(process.env.ACADEMY_ANALYSIS_LOCAL_TIMEOUT_MS, 120000, 5000, 300000),
+        },
+        (data) => normalizeWrongAnalysis(data),
+        () => {},
+      );
+      const now = new Date();
+      await LearningAnalysis.updateOne(
+        { analysisKey: attempt.attemptId },
+        {
+          $set: {
+            analysisKey: attempt.attemptId, attemptId: attempt.attemptId, questionId,
+            roleId: q.roleId || '', provider: result.provider, model: result.model,
+            analysis: result.data, updatedAt: now,
+          },
+          $setOnInsert: { createdAt: now },
+        },
+        { upsert: true },
+      );
+      res.json({ analysis: result.data, provider: result.provider, model: result.model, cached: false, attemptId: attempt.attemptId, questionId });
+    } catch (e) {
+      throw httpError(503, 'analysis_failed', '错题解析生成失败，请稍后重试：' + clip(errMsg(e), 220));
+    }
   }));
 
   // ==========================================================================
@@ -4556,4 +4845,5 @@ export const __academyInternals = {
   countFillBlanks, normalizeBlankValue, questionFilterFromQuery,
   battleMetricsForRole, battleRank,
   suggestSkillsByRules, buildSkillSuggestionPrompt,
+  normalizeWrongAnalysis, buildWrongAnalysisPrompt,
 };

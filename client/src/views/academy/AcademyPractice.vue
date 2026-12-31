@@ -1,116 +1,370 @@
 <template>
   <div class="academy-practice">
-    <div class="panel academy-filter-panel">
-      <div class="academy-filter-bar">
-        <el-select v-model="filters.roleId" placeholder="全部岗位" clearable class="academy-filter-item" aria-label="按岗位筛选" @change="onSearch">
-          <el-option label="全部岗位" value="" />
-          <el-option v-for="r in roleOptions" :key="roleIdOf(r)" :label="roleTitle(r)" :value="roleIdOf(r)" />
-        </el-select>
-        <el-select v-model="filters.kind" placeholder="全部题型" clearable class="academy-filter-item" aria-label="按题型筛选" @change="onSearch">
-          <el-option v-for="k in QUESTION_KINDS" :key="k.value" :label="k.label" :value="k.value" />
-        </el-select>
-        <el-select v-model="filters.phase" placeholder="全部阶段" clearable class="academy-filter-item" aria-label="按阶段筛选" @change="onSearch">
-          <el-option v-for="p in PHASE_OPTIONS" :key="p.value" :label="p.label" :value="p.value" />
-        </el-select>
-        <el-input
-          v-model="filters.q"
-          placeholder="搜索题干关键词…"
-          clearable
-          class="academy-filter-search"
-          aria-label="搜索题目"
-          @keyup.enter="onSearch"
-        />
-        <div class="academy-filter-actions">
-          <el-button type="primary" :loading="loading" @click="onSearch">查询</el-button>
-          <el-button :disabled="loading" @click="resetFilters">重置</el-button>
-          <el-button :loading="expanding" :disabled="expanding || loading" @click="getMoreQuestions">获取更多题目</el-button>
-        </div>
-      </div>
-    </div>
+    <!-- 正在进行的随机练习 / 错题强化 -->
+    <AcademyPracticeSession
+      v-if="session"
+      :key="session.id"
+      :questions="session.questions"
+      :title="session.title"
+      :subtitle="session.subtitle"
+      :scope="session.scope"
+      @exit="exitSession"
+      @wrongbook="gotoWrongbookFromSession"
+    />
 
-    <div v-if="error" class="error-box">
-      {{ error }}
-      <button class="btn ghost academy-inline-retry" @click="reloadWithFilters(queryStr(route.query.questionId))">重试</button>
-    </div>
-
-    <div v-else-if="loading && !questions.length" class="loading">正在加载题目…</div>
-
-    <div v-else-if="!questions.length" class="empty academy-guide">
-      <div class="academy-guide-title">{{ hasActiveFilters ? '没有符合条件的题目' : '题库还是空的' }}</div>
-      <p v-if="hasActiveFilters">换个筛选条件试试，或清空筛选查看全部题目。</p>
-      <p v-else>还没有练习题。可以到「课程学习」按目标岗位生成题库，或在「内容管理」先添加目标岗位。</p>
-      <div class="academy-guide-actions">
-        <template v-if="hasActiveFilters">
-          <el-button type="primary" @click="resetFilters">清空筛选</el-button>
-        </template>
-        <template v-else>
-          <router-link class="btn primary" to="/academy/courses">去课程学习生成</router-link>
-          <router-link class="btn ghost" to="/academy/library">内容管理</router-link>
-        </template>
-      </div>
-    </div>
-
-    <div v-else class="academy-practice-layout">
-      <aside class="panel academy-question-panel">
-        <div class="academy-question-panel-head">
-          <h3 class="academy-card-title">题目列表</h3>
-          <span class="academy-card-sub">共 {{ Math.max(total, questions.length) }} 题</span>
-        </div>
-        <div class="academy-question-list">
-          <button
-            v-for="(q, i) in questions"
-            :key="questionKey(q, i)"
-            type="button"
-            class="academy-question-item"
-            :class="{ 'is-active': i === selectedIndex, 'is-done': isDone(q) }"
-            :aria-current="i === selectedIndex ? 'true' : undefined"
-            @click="selectIndex(i)"
+    <template v-else>
+      <!-- 公共岗位选择 -->
+      <div class="panel academy-filter-panel academy-practice-rolebar">
+        <div class="academy-filter-bar">
+          <span class="academy-filter-label">目标岗位</span>
+          <el-select
+            v-model="filters.roleId"
+            placeholder="全部岗位"
+            clearable
+            class="academy-filter-item academy-practice-role-select"
+            aria-label="选择练习岗位"
+            @change="onRoleChange"
           >
-            <span class="academy-q-top">
-              <span class="academy-q-index">{{ i + 1 }}</span>
-              <span class="chip">{{ kindLabel(q.kind) }}</span>
-              <span v-if="isDone(q)" class="chip green">已作答</span>
-            </span>
-            <span class="academy-q-stem">{{ q.stem || '（题干为空）' }}</span>
-          </button>
+            <el-option label="全部岗位" value="" />
+            <el-option v-for="r in roleOptions" :key="roleIdOf(r)" :label="roleTitle(r)" :value="roleIdOf(r)" />
+          </el-select>
+          <span class="academy-practice-role-hint">技能分类与错题本按所选岗位统计；不选则包含全部岗位</span>
         </div>
-        <div v-if="hasMore" class="academy-load-more">
-          <el-button size="small" :loading="loadingMore" :disabled="loadingMore" @click="loadMore">加载更多题目</el-button>
-        </div>
-      </aside>
+      </div>
 
-      <section class="panel academy-practice-main">
-        <div class="academy-practice-nav">
-          <div class="academy-practice-progress">
-            <strong>第 {{ selectedIndex + 1 }} 题</strong>
-            <span class="academy-practice-total">/ 共 {{ Math.max(total, questions.length) }} 题</span>
-            <span v-if="sessionStats.answered > 0" class="chip gray academy-practice-session">
-              本次已答 {{ sessionStats.answered }} 题 · 正确率 {{ sessionAccuracy }}%
+      <!-- 刷题模式切换 -->
+      <div class="academy-practice-subnav" role="tablist" aria-label="刷题模式">
+        <button
+          v-for="t in practiceTabs"
+          :key="t.key"
+          type="button"
+          role="tab"
+          class="academy-subtab"
+          :class="{ 'is-active': view === t.key }"
+          :aria-selected="view === t.key ? 'true' : 'false'"
+          @click="switchView(t.key)"
+        >
+          {{ t.label }}<span v-if="t.key === 'wrong' && wrongTotal > 0" class="academy-subtab-badge">{{ wrongTotal }}</span>
+        </button>
+      </div>
+
+      <!-- 技能专项练习 -->
+      <template v-if="view === 'skills'">
+        <div class="panel academy-skill-panel">
+          <div class="academy-skill-panel-head">
+            <div>
+              <h3 class="academy-card-title">按技能随机练习</h3>
+              <span class="academy-card-sub">每次随机抽取 5 / 10 / 15 / 20 道新题，已做过的题自动排除</span>
+            </div>
+            <span class="academy-practice-overview">
+              <span class="chip green">可练新题 {{ overall.fresh }}</span>
+              <span class="chip danger">错题 {{ overall.wrong }}</span>
+              <span class="chip gray">已做 {{ overall.attempted }} / {{ overall.total }}</span>
             </span>
           </div>
-          <div class="academy-practice-navbtns">
-            <AcademyAsk
-              v-if="selectedQuestion"
-              context-type="question"
-              :context-id="selectedQuestion.questionId !== undefined && selectedQuestion.questionId !== null ? String(selectedQuestion.questionId) : ''"
-              :role-id="selectedQuestion.roleId ? String(selectedQuestion.roleId) : fs(filters.roleId)"
+
+          <div v-if="skillsLoading && !skills.length" class="loading">正在加载技能分类…</div>
+          <div v-else-if="!skills.length" class="empty academy-empty-sm">
+            当前范围还没有题库，可以先到「课程学习」生成题库，或在「内容管理」添加目标岗位。
+            <div class="academy-guide-actions academy-skill-empty-actions">
+              <router-link class="btn primary" to="/academy/courses">去课程学习生成</router-link>
+              <router-link class="btn ghost" to="/academy/library">内容管理</router-link>
+            </div>
+          </div>
+          <template v-else>
+            <div class="academy-skill-grid">
+              <button
+                type="button"
+                class="academy-skill-card"
+                :class="{ 'is-active': !selectedSkill }"
+                @click="selectedSkill = ''"
+              >
+                <span class="academy-skill-card-name">全部技能</span>
+                <span class="academy-skill-card-meta">新题 {{ overall.fresh }} · 错题 {{ overall.wrong }} · 已做 {{ overall.attempted }}/{{ overall.total }}</span>
+                <span class="academy-skill-card-bar" aria-hidden="true"><span :style="{ width: donePercent(overall) + '%' }"></span></span>
+              </button>
+              <button
+                v-for="s in skills"
+                :key="s.name"
+                type="button"
+                class="academy-skill-card"
+                :class="{ 'is-active': selectedSkill === s.name, 'is-empty': s.fresh === 0 }"
+                @click="selectedSkill = s.name"
+              >
+                <span class="academy-skill-card-name">{{ s.name }}</span>
+                <span class="academy-skill-card-meta">新题 {{ s.fresh }} · 错题 {{ s.wrong }} · 已做 {{ s.attempted }}/{{ s.total }}</span>
+                <span class="academy-skill-card-bar" aria-hidden="true"><span :style="{ width: donePercent(s) + '%' }"></span></span>
+              </button>
+            </div>
+
+            <div class="academy-practice-start-row">
+              <div class="academy-practice-count">
+                <span class="academy-filter-label">每次练习</span>
+                <div class="academy-count-options" role="group" aria-label="每次练习题数">
+                  <button
+                    v-for="n in PRACTICE_COUNTS"
+                    :key="n"
+                    type="button"
+                    class="academy-count-btn"
+                    :class="{ 'is-active': practiceCount === n }"
+                    :aria-pressed="practiceCount === n"
+                    @click="practiceCount = n"
+                  >{{ n }} 题</button>
+                </div>
+              </div>
+              <div class="academy-practice-start-actions">
+                <span class="academy-practice-start-hint">{{ skillStartHint }}</span>
+                <el-button type="primary" :loading="starting" :disabled="starting || availableFresh <= 0" @click="startSkillSession">开始随机练习</el-button>
+              </div>
+            </div>
+            <p v-if="availableFresh === 0" class="academy-practice-empty-hint">
+              这个分类已经没有未做的新题了。可以到「错题本」强化错题，或切换到其他技能 / 岗位继续练习。
+            </p>
+          </template>
+        </div>
+      </template>
+
+      <!-- 错题本 -->
+      <template v-else-if="view === 'wrong'">
+        <div class="panel academy-wrong-panel">
+          <div class="academy-skill-panel-head">
+            <div>
+              <h3 class="academy-card-title">错题本</h3>
+              <span class="academy-card-sub">最近一次作答仍错误的题目会自动收录；在错题强化中答对后自动移出</span>
+            </div>
+            <span class="academy-practice-overview">
+              <span class="chip danger">当前错题 {{ wrongTotal }} 道</span>
+            </span>
+          </div>
+
+          <div v-if="wrongLoading && !wrongQuestions.length" class="loading">正在加载错题本…</div>
+          <template v-else>
+            <div class="academy-practice-start-row">
+              <div class="academy-practice-count">
+                <span class="academy-filter-label">每次强化</span>
+                <div class="academy-count-options" role="group" aria-label="错题强化题数">
+                  <button
+                    v-for="n in PRACTICE_COUNTS"
+                    :key="n"
+                    type="button"
+                    class="academy-count-btn"
+                    :class="{ 'is-active': wrongCount === n }"
+                    :aria-pressed="wrongCount === n"
+                    @click="wrongCount = n"
+                  >{{ n }} 题</button>
+                </div>
+              </div>
+              <div class="academy-practice-start-actions">
+                <span class="academy-practice-start-hint">{{ wrongStartHint }}</span>
+                <el-button type="primary" :loading="startingWrong" :disabled="startingWrong || wrongTotal === 0" @click="startWrongSession">开始错题强化</el-button>
+              </div>
+            </div>
+
+            <div v-if="!wrongQuestions.length" class="empty academy-empty-sm">
+              太棒了，当前范围没有错题。练习中答错的题会自动出现在这里。
+            </div>
+            <div v-else class="academy-wrong-list">
+              <div v-for="(q, i) in wrongQuestions" :key="q.questionId" class="academy-wrong-item">
+                <div class="academy-wrong-item-main">
+                  <div class="chips">
+                    <span class="academy-q-index">{{ i + 1 }}</span>
+                    <span class="chip">{{ kindLabel(q.kind) }}</span>
+                    <span v-for="tag in q.skillTags || []" :key="tag" class="chip">{{ tag }}</span>
+                    <span class="chip gray">答错 {{ q.attempts }} 次</span>
+                  </div>
+                  <div class="academy-wrong-stem">{{ q.stem || '（题干为空）' }}</div>
+                  <div class="academy-wrong-last">最近作答：{{ formatWrongAnswer(q) }} · {{ fmtDateTime(q.lastAttempt && q.lastAttempt.submittedAt) }}</div>
+                </div>
+                <div class="academy-wrong-item-actions">
+                  <el-button size="small" type="primary" plain @click="openAnalysis(q)">AI 解析</el-button>
+                </div>
+              </div>
+            </div>
+          </template>
+        </div>
+      </template>
+
+      <!-- 全部题库：保留原有列表、逐题刷题与 AI 提问 -->
+      <template v-else>
+        <div class="panel academy-filter-panel">
+          <div class="academy-filter-bar">
+            <el-select v-model="filters.kind" placeholder="全部题型" clearable class="academy-filter-item" aria-label="按题型筛选" @change="onSearch">
+              <el-option v-for="k in QUESTION_KINDS" :key="k.value" :label="k.label" :value="k.value" />
+            </el-select>
+            <el-select v-model="filters.phase" placeholder="全部阶段" clearable class="academy-filter-item" aria-label="按阶段筛选" @change="onSearch">
+              <el-option v-for="p in PHASE_OPTIONS" :key="p.value" :label="p.label" :value="p.value" />
+            </el-select>
+            <el-input
+              v-model="filters.q"
+              placeholder="搜索题干关键词…"
+              clearable
+              class="academy-filter-search"
+              aria-label="搜索题目"
+              @keyup.enter="onSearch"
             />
-            <el-button size="small" :disabled="selectedIndex <= 0" @click="goPrev">上一题</el-button>
-            <el-button size="small" :disabled="!hasNext" :loading="loadingMore && selectedIndex + 1 >= questions.length" @click="goNext">下一题</el-button>
+            <div class="academy-filter-actions">
+              <el-button type="primary" :loading="loading" @click="onSearch">查询</el-button>
+              <el-button :disabled="loading" @click="resetFilters">重置</el-button>
+              <el-button :loading="expanding" :disabled="expanding || loading" @click="getMoreQuestions">获取更多题目</el-button>
+            </div>
           </div>
         </div>
 
-        <QuizRunner
-          v-if="selectedQuestion"
-          :key="quizKey"
-          :question="selectedQuestion"
-          :phase="filters.phase || selectedQuestion.phase || undefined"
-          scope="practice"
-          @submitted="onSubmitted"
-        />
-        <div v-else class="empty academy-empty-sm">请选择左侧题目开始练习</div>
-      </section>
-    </div>
+        <div v-if="error" class="error-box">
+          {{ error }}
+          <button class="btn ghost academy-inline-retry" @click="reloadWithFilters(queryStr(route.query.questionId))">重试</button>
+        </div>
+
+        <div v-else-if="loading && !questions.length" class="loading">正在加载题目…</div>
+
+        <div v-else-if="!questions.length" class="empty academy-guide">
+          <div class="academy-guide-title">{{ hasActiveFilters ? '没有符合条件的题目' : '题库还是空的' }}</div>
+          <p v-if="hasActiveFilters">换个筛选条件试试，或清空筛选查看全部题目。</p>
+          <p v-else>还没有练习题。可以到「课程学习」按目标岗位生成题库，或在「内容管理」先添加目标岗位。</p>
+          <div class="academy-guide-actions">
+            <template v-if="hasActiveFilters">
+              <el-button type="primary" @click="resetFilters">清空筛选</el-button>
+            </template>
+            <template v-else>
+              <router-link class="btn primary" to="/academy/courses">去课程学习生成</router-link>
+              <router-link class="btn ghost" to="/academy/library">内容管理</router-link>
+            </template>
+          </div>
+        </div>
+
+        <div v-else class="academy-practice-layout">
+          <aside class="panel academy-question-panel">
+            <div class="academy-question-panel-head">
+              <h3 class="academy-card-title">题目列表</h3>
+              <span class="academy-card-sub">共 {{ Math.max(total, questions.length) }} 题</span>
+            </div>
+            <div class="academy-question-list">
+              <button
+                v-for="(q, i) in questions"
+                :key="questionKey(q, i)"
+                type="button"
+                class="academy-question-item"
+                :class="{ 'is-active': i === selectedIndex, 'is-done': isDone(q) }"
+                :aria-current="i === selectedIndex ? 'true' : undefined"
+                @click="selectIndex(i)"
+              >
+                <span class="academy-q-top">
+                  <span class="academy-q-index">{{ i + 1 }}</span>
+                  <span class="chip">{{ kindLabel(q.kind) }}</span>
+                  <span v-if="isDone(q)" class="chip green">已作答</span>
+                </span>
+                <span class="academy-q-stem">{{ q.stem || '（题干为空）' }}</span>
+              </button>
+            </div>
+            <div v-if="hasMore" class="academy-load-more">
+              <el-button size="small" :loading="loadingMore" :disabled="loadingMore" @click="loadMore">加载更多题目</el-button>
+            </div>
+          </aside>
+
+          <section class="panel academy-practice-main">
+            <div class="academy-practice-nav">
+              <div class="academy-practice-progress">
+                <strong>第 {{ selectedIndex + 1 }} 题</strong>
+                <span class="academy-practice-total">/ 共 {{ Math.max(total, questions.length) }} 题</span>
+                <span v-if="sessionStats.answered > 0" class="chip gray academy-practice-session">
+                  本次已答 {{ sessionStats.answered }} 题 · 正确率 {{ sessionAccuracy }}%
+                </span>
+              </div>
+              <div class="academy-practice-navbtns">
+                <AcademyAsk
+                  v-if="selectedQuestion"
+                  context-type="question"
+                  :context-id="selectedQuestion.questionId !== undefined && selectedQuestion.questionId !== null ? String(selectedQuestion.questionId) : ''"
+                  :role-id="selectedQuestion.roleId ? String(selectedQuestion.roleId) : fs(filters.roleId)"
+                />
+                <el-button size="small" :disabled="selectedIndex <= 0" @click="goPrev">上一题</el-button>
+                <el-button size="small" :disabled="!hasNext" :loading="loadingMore && selectedIndex + 1 >= questions.length" @click="goNext">下一题</el-button>
+              </div>
+            </div>
+
+            <QuizRunner
+              v-if="selectedQuestion"
+              :key="quizKey"
+              :question="selectedQuestion"
+              :phase="filters.phase || selectedQuestion.phase || undefined"
+              scope="practice"
+              @submitted="onSubmitted"
+            />
+            <div v-else class="empty academy-empty-sm">请选择左侧题目开始练习</div>
+          </section>
+        </div>
+      </template>
+    </template>
+
+    <!-- AI 错题解析弹窗 -->
+    <el-dialog
+      v-model="analysis.visible"
+      title="AI 错题解析"
+      width="min(780px, 94vw)"
+      class="academy-dialog academy-analysis-dialog"
+      :close-on-click-modal="false"
+    >
+      <div v-if="analysis.question" class="academy-analysis-context">
+        <div class="chips">
+          <span class="chip">{{ kindLabel(analysis.question.kind) }}</span>
+          <span v-for="tag in analysis.question.skillTags || []" :key="tag" class="chip">{{ tag }}</span>
+        </div>
+        <div class="academy-analysis-stem">{{ analysis.question.stem || '（题干为空）' }}</div>
+      </div>
+
+      <div v-if="analysis.loading" class="academy-analysis-loading">
+        <span class="academy-analysis-spinner" aria-hidden="true"></span>
+        <div>
+          <strong>正在分析这道错题…</strong>
+          <p>优先使用本地模型，通常需要 10–30 秒；本地不可用时会自动切换到 API。</p>
+        </div>
+      </div>
+
+      <div v-else-if="analysis.error" class="academy-analysis-error">
+        <div class="error-box">{{ analysis.error }}</div>
+        <el-button size="small" @click="retryAnalysis">重试</el-button>
+      </div>
+
+      <div v-else-if="analysis.data" class="academy-analysis-result">
+        <div class="academy-analysis-meta">
+          <span v-if="analysisProviderText" class="chip gray">{{ analysisProviderText }}</span>
+          <span v-if="analysis.cached" class="chip gray">已缓存</span>
+        </div>
+        <div v-if="analysis.data.summary" class="academy-analysis-summary">{{ analysis.data.summary }}</div>
+        <div class="academy-analysis-block">
+          <div class="academy-result-k">错在哪</div>
+          <div class="academy-pre academy-analysis-text">{{ analysis.data.mistake }}</div>
+        </div>
+        <div v-if="(analysis.data.missingKnowledge || []).length" class="academy-analysis-block">
+          <div class="academy-result-k">缺少的知识点</div>
+          <ul class="academy-analysis-list">
+            <li v-for="(x, i) in analysis.data.missingKnowledge" :key="'m-' + i">{{ x }}</li>
+          </ul>
+        </div>
+        <div v-if="(analysis.data.improvement || []).length" class="academy-analysis-block">
+          <div class="academy-result-k">怎么加强</div>
+          <ul class="academy-analysis-list">
+            <li v-for="(x, i) in analysis.data.improvement" :key="'i-' + i">{{ x }}</li>
+          </ul>
+        </div>
+        <div v-if="(analysis.data.keyPoints || []).length" class="academy-analysis-block">
+          <div class="academy-result-k">关键要点</div>
+          <ul class="academy-analysis-list">
+            <li v-for="(x, i) in analysis.data.keyPoints" :key="'k-' + i">{{ x }}</li>
+          </ul>
+        </div>
+      </div>
+
+      <template #footer>
+        <div class="academy-analysis-footer">
+          <span class="academy-analysis-note">解析由 AI 生成，仅供学习参考；请结合教材与题目解析核对。</span>
+          <div class="academy-analysis-actions">
+            <el-button v-if="analysis.data && !analysis.loading" :disabled="analysis.loading" @click="retryAnalysis">重新分析</el-button>
+            <el-button @click="analysis.visible = false">关闭</el-button>
+          </div>
+        </div>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -121,10 +375,13 @@ import { ElMessage } from 'element-plus';
 import { apiGet, apiSend } from '../../api';
 import QuizRunner from '../../components/QuizRunner.vue';
 import AcademyAsk from '../../components/AcademyAsk.vue';
-import { QUESTION_KINDS, PHASE_OPTIONS, kindLabel, queryStr } from './shared.js';
+import AcademyPracticeSession from '../../components/AcademyPracticeSession.vue';
+import { QUESTION_KINDS, PHASE_OPTIONS, kindLabel, queryStr, fmtAnswer, fmtDateTime } from './shared.js';
 
 const route = useRoute();
 const PAGE_SIZE = 20;
+const PRACTICE_COUNTS = [5, 10, 15, 20];
+const EMPTY_BUCKET = { total: 0, fresh: 0, attempted: 0, wrong: 0, correct: 0 };
 
 const filters = reactive({
   roleId: queryStr(route.query.roleId),
@@ -133,7 +390,257 @@ const filters = reactive({
   q: '',
 });
 
+const practiceTabs = [
+  { key: 'skills', label: '技能专项练习' },
+  { key: 'wrong', label: '错题本' },
+  { key: 'all', label: '全部题库' },
+];
+const view = ref(queryStr(route.query.questionId) ? 'all' : 'skills');
+
+// ---- 角色 ----
 const roles = ref([]);
+const roleOptions = computed(() => roles.value);
+function roleIdOf(r) {
+  if (!r) return '';
+  const v = r.roleId ?? r.role_id ?? r.id ?? '';
+  return v === '' || v === null || v === undefined ? '' : String(v);
+}
+function roleTitle(r) {
+  if (!r) return '';
+  return r.title || r.name || roleIdOf(r) || '未命名岗位';
+}
+function fs(v) { return typeof v === 'string' ? v : ''; }
+
+async function loadRoles() {
+  try {
+    const res = await apiGet('/academy/roles');
+    const list = Array.isArray(res) ? res : (res && res.roles);
+    if (Array.isArray(list)) roles.value = list.filter(Boolean);
+  } catch (e) { /* 岗位下拉加载失败不影响刷题 */ }
+}
+
+// ---- 技能专项 ----
+const skills = ref([]);
+const overall = ref({ ...EMPTY_BUCKET });
+const skillsLoading = ref(false);
+const selectedSkill = ref('');
+const practiceCount = ref(10);
+const starting = ref(false);
+const session = ref(null);
+
+const selectedSkillData = computed(() => (selectedSkill.value ? skills.value.find((s) => s.name === selectedSkill.value) : null));
+const availableFresh = computed(() => (selectedSkill.value ? (selectedSkillData.value ? selectedSkillData.value.fresh : 0) : overall.value.fresh));
+const skillStartHint = computed(() => {
+  if (availableFresh.value <= 0) return selectedSkill.value ? '这个技能暂无未做新题' : '当前范围暂无未做新题';
+  if (availableFresh.value < practiceCount.value) return '剩余新题 ' + availableFresh.value + ' 道，本次将练习 ' + availableFresh.value + ' 道';
+  return '将从「' + (selectedSkill.value || '全部技能') + '」未做过的题中随机抽取 ' + practiceCount.value + ' 道';
+});
+const wrongTotal = ref(0);
+
+function donePercent(bucket) {
+  if (!bucket || !bucket.total) return 0;
+  return Math.min(100, Math.round((bucket.attempted / bucket.total) * 100));
+}
+
+async function loadSkills() {
+  skillsLoading.value = true;
+  try {
+    const res = await apiGet('/academy/practice/skills', { roleId: fs(filters.roleId) || undefined });
+    skills.value = Array.isArray(res && res.skills) ? res.skills : [];
+    overall.value = { ...EMPTY_BUCKET, ...((res && res.overall) || {}) };
+    if (selectedSkill.value && !skills.value.some((s) => s.name === selectedSkill.value)) selectedSkill.value = '';
+  } catch (e) {
+    ElMessage.error('加载技能分类失败：' + ((e && e.message) || '请稍后重试'));
+  } finally {
+    skillsLoading.value = false;
+  }
+}
+
+async function startSkillSession() {
+  if (starting.value) return;
+  if (availableFresh.value <= 0) {
+    ElMessage.warning('当前分类暂无未做的新题，可以到错题本强化或切换其他分类');
+    return;
+  }
+  starting.value = true;
+  try {
+    const res = await apiSend('/academy/practice/session', 'POST', {
+      roleId: fs(filters.roleId) || undefined,
+      skill: selectedSkill.value || '',
+      count: practiceCount.value,
+      mode: 'new',
+    });
+    const list = Array.isArray(res && res.questions) ? res.questions : [];
+    if (!list.length) {
+      ElMessage.warning('当前分类暂无未做的新题了，可以到错题本强化或切换其他分类');
+      await loadSkills();
+      return;
+    }
+    if (res.truncated) ElMessage.info('剩余新题不足，本次共 ' + list.length + ' 题');
+    session.value = {
+      id: 'skill-' + Date.now(),
+      title: (selectedSkill.value || '全部技能') + ' · 随机练习',
+      subtitle: '技能专项 · 随机抽取 ' + list.length + ' 题' + (res.truncated ? '（剩余新题不足）' : ''),
+      scope: 'skill',
+      questions: list,
+    };
+  } catch (e) {
+    ElMessage.error('开始练习失败：' + ((e && e.message) || '请稍后重试'));
+  } finally {
+    starting.value = false;
+  }
+}
+
+// ---- 错题本 ----
+const wrongQuestions = ref([]);
+const wrongLoading = ref(false);
+const wrongCount = ref(10);
+const startingWrong = ref(false);
+const wrongStartHint = computed(() => {
+  if (wrongTotal.value <= 0) return '暂无错题，先去技能练习吧';
+  if (wrongTotal.value < wrongCount.value) return '当前只有 ' + wrongTotal.value + ' 道错题，本次将全部强化';
+  return '将从错题本随机抽取 ' + wrongCount.value + ' 道进行强化';
+});
+
+async function loadWrong() {
+  wrongLoading.value = true;
+  try {
+    const res = await apiGet('/academy/practice/wrongbook', { roleId: fs(filters.roleId) || undefined });
+    wrongQuestions.value = Array.isArray(res && res.questions) ? res.questions : [];
+    wrongTotal.value = Number(res && res.total);
+    if (!Number.isFinite(wrongTotal.value)) wrongTotal.value = wrongQuestions.value.length;
+  } catch (e) {
+    ElMessage.error('加载错题本失败：' + ((e && e.message) || '请稍后重试'));
+  } finally {
+    wrongLoading.value = false;
+  }
+}
+
+function formatWrongAnswer(q) {
+  if (!q || !q.lastAttempt) return '（无）';
+  const raw = q.lastAttempt.userAnswer;
+  if (raw === null || raw === undefined || raw === '') return '（空）';
+  try {
+    const text = fmtAnswer(raw, q);
+    return String(text).slice(0, 240);
+  } catch (e) {
+    return typeof raw === 'string' ? raw.slice(0, 240) : JSON.stringify(raw).slice(0, 240);
+  }
+}
+
+async function startWrongSession() {
+  if (startingWrong.value) return;
+  if (wrongTotal.value <= 0) {
+    ElMessage.warning('当前没有错题，先去技能练习吧');
+    return;
+  }
+  startingWrong.value = true;
+  try {
+    const res = await apiSend('/academy/practice/session', 'POST', {
+      roleId: fs(filters.roleId) || undefined,
+      skill: '',
+      count: wrongCount.value,
+      mode: 'wrong',
+    });
+    const list = Array.isArray(res && res.questions) ? res.questions : [];
+    if (!list.length) {
+      ElMessage.info('当前没有可强化的错题了');
+      await loadWrong();
+      return;
+    }
+    if (res.truncated) ElMessage.info('当前错题不足 ' + res.requested + ' 道，本次共 ' + list.length + ' 题');
+    session.value = {
+      id: 'wrong-' + Date.now(),
+      title: '错题强化 · 随机练习',
+      subtitle: '错题强化 · 随机抽取 ' + list.length + ' 题' + (res.truncated ? '（错题不足）' : ''),
+      scope: 'wrongbook',
+      questions: list,
+    };
+  } catch (e) {
+    ElMessage.error('开始错题强化失败：' + ((e && e.message) || '请稍后重试'));
+  } finally {
+    startingWrong.value = false;
+  }
+}
+
+async function refreshPracticeStats() {
+  await Promise.all([loadSkills(), loadWrong()]);
+}
+
+async function exitSession() {
+  session.value = null;
+  await refreshPracticeStats();
+  if (view.value === 'all') await reloadWithFilters('');
+}
+
+async function gotoWrongbookFromSession() {
+  session.value = null;
+  view.value = 'wrong';
+  await refreshPracticeStats();
+}
+
+async function switchView(next) {
+  if (!['skills', 'wrong', 'all'].includes(next)) return;
+  view.value = next;
+  if (next === 'skills') await loadSkills();
+  else if (next === 'wrong') await loadWrong();
+  else await reloadWithFilters('');
+}
+
+async function onRoleChange() {
+  selectedSkill.value = '';
+  if (view.value === 'all') {
+    await reloadWithFilters('');
+  } else {
+    await refreshPracticeStats();
+  }
+}
+
+// ---- AI 错题解析 ----
+const analysis = reactive({
+  visible: false, question: null, loading: false, error: '', data: null,
+  provider: '', model: '', cached: false,
+});
+const analysisProviderText = computed(() => {
+  const p = analysis.provider === 'local' ? '本地模型' : (analysis.provider === 'deepseek' ? 'DeepSeek' : analysis.provider);
+  return [p, analysis.model].filter(Boolean).join(' · ');
+});
+
+function openAnalysis(q) {
+  analysis.visible = true;
+  analysis.question = q;
+  analysis.error = '';
+  analysis.data = null;
+  analysis.provider = '';
+  analysis.model = '';
+  analysis.cached = false;
+  analyze(q, false);
+}
+
+async function analyze(q, force) {
+  if (!q || analysis.loading) return;
+  analysis.loading = true;
+  analysis.error = '';
+  if (force) analysis.data = null;
+  try {
+    const res = await apiSend('/academy/questions/' + encodeURIComponent(q.questionId) + '/analysis', 'POST', force ? { force: true } : {});
+    analysis.data = res && res.analysis ? res.analysis : null;
+    analysis.provider = res && res.provider ? String(res.provider) : '';
+    analysis.model = res && res.model ? String(res.model) : '';
+    analysis.cached = !!(res && res.cached);
+    if (!analysis.data) analysis.error = 'AI 没有返回有效的解析内容，请重试。';
+  } catch (e) {
+    analysis.error = '生成解析失败：' + ((e && e.message) || '请稍后重试');
+  } finally {
+    analysis.loading = false;
+  }
+}
+
+function retryAnalysis() {
+  if (analysis.question && !analysis.loading) analyze(analysis.question, true);
+}
+
+// ---- 全部题库（原有列表刷题逻辑） ----
 const questions = ref([]);
 const total = ref(0);
 const serverLoaded = ref(0);
@@ -146,16 +653,6 @@ const sessionStats = reactive({ answered: 0, correct: 0 });
 const expanding = ref(false);
 let seq = 0;
 
-function roleIdOf(r) {
-  if (!r) return '';
-  const v = r.roleId ?? r.role_id ?? r.id ?? '';
-  return v === '' || v === null || v === undefined ? '' : String(v);
-}
-function roleTitle(r) {
-  if (!r) return '';
-  return r.title || r.name || roleIdOf(r) || '未命名岗位';
-}
-const roleOptions = computed(() => roles.value);
 const selectedQuestion = computed(() => questions.value[selectedIndex.value] || null);
 const quizKey = computed(() => {
   const q = selectedQuestion.value;
@@ -167,7 +664,6 @@ const hasNext = computed(() => selectedIndex.value + 1 < questions.value.length 
 const hasActiveFilters = computed(() => !!(fs(filters.roleId) || fs(filters.kind) || fs(filters.phase) || fs(filters.q).trim()));
 const sessionAccuracy = computed(() => (sessionStats.answered > 0 ? Math.round((sessionStats.correct / sessionStats.answered) * 1000) / 10 : 0));
 
-function fs(v) { return typeof v === 'string' ? v : ''; }
 function questionKey(q, i) {
   if (q && q.questionId !== undefined && q.questionId !== null && q.questionId !== '') return 'q-' + String(q.questionId);
   return 'idx-' + i;
@@ -175,7 +671,6 @@ function questionKey(q, i) {
 function isDone(q) {
   return !!(q && q.questionId !== undefined && q.questionId !== null && doneSet.value.has(String(q.questionId)));
 }
-
 function buildParams(offset = 0, limit = PAGE_SIZE) {
   const params = { limit, offset, includeAnswers: 0 };
   if (fs(filters.roleId)) params.roleId = filters.roleId;
@@ -184,14 +679,6 @@ function buildParams(offset = 0, limit = PAGE_SIZE) {
   const q = fs(filters.q).trim();
   if (q) params.q = q;
   return params;
-}
-
-async function loadRoles() {
-  try {
-    const res = await apiGet('/academy/roles');
-    const list = Array.isArray(res) ? res : (res && res.roles);
-    if (Array.isArray(list)) roles.value = list.filter(Boolean);
-  } catch (e) { /* 岗位下拉加载失败不影响题目列表 */ }
 }
 
 async function fetchSingleQuestion(id) {
@@ -284,7 +771,6 @@ function onSearch() {
 }
 
 function resetFilters() {
-  filters.roleId = '';
   filters.kind = '';
   filters.phase = '';
   filters.q = '';
@@ -342,10 +828,8 @@ async function refreshAfterSubmit() {
     const raw = Array.isArray(res) ? res : (res && res.questions);
     const list = (Array.isArray(raw) ? raw : []).filter((q) => q && typeof q === 'object');
     const t = Number(res && res.total);
-    // 用户已切到别的题时，不再把选中项拉回刚刚提交的题
     const sel = selectedQuestion.value;
     if (!sel || String(sel.questionId) !== curId) return;
-    // 只有当前题仍在刷新后的列表里才替换，避免异常响应把当前题和答题结果一起换走
     if (Array.isArray(raw) && list.some((q) => String(q.questionId) === curId)) {
       questions.value = list;
       serverLoaded.value = list.length;
@@ -361,8 +845,19 @@ async function refreshAfterSubmit() {
 watch(
   () => [queryStr(route.query.roleId), queryStr(route.query.questionId)],
   ([rid, qid]) => {
-    if ((rid || '') !== fs(filters.roleId)) filters.roleId = rid || '';
-    reloadWithFilters(qid || '');
+    const nextRid = rid || '';
+    if (nextRid !== fs(filters.roleId)) {
+      filters.roleId = nextRid;
+      selectedSkill.value = '';
+    }
+    if (qid) {
+      view.value = 'all';
+      reloadWithFilters(qid || '');
+    } else if (view.value === 'all') {
+      reloadWithFilters('');
+    } else {
+      refreshPracticeStats();
+    }
   }
 );
 
@@ -407,7 +902,9 @@ async function getMoreQuestions() {
 
 onMounted(() => {
   loadRoles();
-  loadQuestions({ reset: true, preferredId: queryStr(route.query.questionId) });
+  loadSkills();
+  loadWrong();
+  if (view.value === 'all') loadQuestions({ reset: true, preferredId: queryStr(route.query.questionId) });
 });
 onBeforeUnmount(() => { seq++; });
 </script>
