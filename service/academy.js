@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import mongoose from 'mongoose';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -377,6 +377,13 @@ function normalizeDifficulty(v) {
 function difficultyLabelText(v) {
   const d = normalizeDifficulty(v) || 'medium';
   return d === 'easy' ? '初级' : d === 'hard' ? '高级' : '中级';
+}
+function kindLabelZh(v) {
+  const k = normalizeKind(v) || '';
+  return ({
+    single: '单选题', multiple: '多选题', truefalse: '判断题',
+    fillblank: '填空题', short: '简答题', code: '编程题',
+  })[k] || '题目';
 }
 function defaultPoints(kind) {
   return kind === 'multiple' ? 3 : kind === 'short' ? 5 : kind === 'code' ? 10 : kind === 'single' ? 2 : kind === 'fillblank' ? 3 : 1;
@@ -906,6 +913,32 @@ function normalizeWrongAnalysis(data) {
     improvement: improvement.slice(0, 6),
     keyPoints: keyPoints.slice(0, 5),
   };
+}
+
+function qaMatchesFocusSkill(qa, focusSkill) {
+  const target = String(focusSkill || '').trim().toLowerCase();
+  if (!target) return true;
+  if (['综合', '未分类', '未标注'].includes(target)) return false;
+  const tags = Array.isArray(qa && qa.skillTags) ? qa.skillTags : [];
+  if (tags.some((t) => String(t || '').trim().toLowerCase() === target)) return true;
+  const text = String((qa && qa.stem) || '') + '\n' + String((qa && qa.answer) || '');
+  return text.toLowerCase().includes(target);
+}
+
+function mergeFocusSkill(tags, focusSkill) {
+  const out = [];
+  const seen = new Set();
+  const add = (t) => {
+    const name = clip(t, 30);
+    if (!name) return;
+    const key = name.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(name);
+  };
+  if (focusSkill) add(focusSkill);
+  for (const t of (Array.isArray(tags) ? tags : [])) add(t);
+  return out.slice(0, 4);
 }
 
 function serializeJob(job) {
@@ -2431,6 +2464,56 @@ async function researchRole(role, log) {
   return { ...gh, sources: merged.slice(0, 16) };
 }
 
+// 针对某个技能 / 题型的专项资料检索：公开网页 + 许可证白名单内的 GitHub 题库
+async function researchFocus(role, focusSkill, focusKind, log) {
+  const say = typeof log === 'function' ? log : () => {};
+  const parts = [role && role.title, focusSkill, focusKind ? kindLabelZh(focusKind) : ''].filter(Boolean);
+  const query = parts.join(' ') + ' 面试题 答案';
+  const sources = [];
+  const articleQAs = [];
+  try {
+    const list = await runWebSearch(query, 25000).catch(() => []);
+    const chosen = (Array.isArray(list) ? list : []).filter((r) => r && r.url).slice(0, 4);
+    if (chosen.length) {
+      const excerpts = await Promise.all(chosen.slice(0, 2).map((r) => fetchPageExcerpt(r.url, 8000).catch(() => '')));
+      chosen.forEach((r, i) => {
+        sources.push({
+          title: clip(r.title, 160), url: r.url, snippet: clip(r.snippet, 300),
+          excerpt: clip((i < 2 && excerpts[i]) || r.snippet || '', 1500), kind: 'web',
+        });
+      });
+    }
+    await say(`专项资料检索：${query}（${sources.length} 条公开结果）`);
+  } catch (e) {
+    await say('专项公开资料检索失败：' + clip(errMsg(e), 160));
+  }
+  if (focusSkill) {
+    try {
+      const rawRepos = await githubSearchRepos(`${focusSkill} interview questions in:name,description`, 6).catch(() => []);
+      const repos = (Array.isArray(rawRepos) ? rawRepos : [])
+        .filter((r) => r && isAllowedContentLicense(r.license))
+        .sort((a, b) => (b.stars || 0) - (a.stars || 0))
+        .slice(0, 2);
+      for (const repo of repos) {
+        const md = await fetchRepoReadme(repo, 14000).catch(() => '');
+        if (!md) continue;
+        const qas = extractQAsFromMarkdown(md, 80).map((q) => ({ ...q, kind: 'short' }));
+        if (qas.length) articleQAs.push({ repo, qas });
+        sources.push({
+          title: `${repo.full_name} · 专项开源题库${repo.stars ? `（★${repo.stars}）` : ''}`,
+          url: repo.html_url, kind: 'github-questions', repo: repo.full_name, stars: repo.stars,
+          language: repo.language, license: repo.license, snippet: repo.description || '',
+          excerpt: markdownToReadable(md).slice(0, 1000) || repo.description || '开源面试题库',
+        });
+      }
+      if (repos.length) await say(`专项合规开源检索：${repos.map((r) => r.full_name).join('、')}`);
+    } catch (e) {
+      await say('专项开源题库检索失败：' + clip(errMsg(e), 160));
+    }
+  }
+  return { sources, articleQAs };
+}
+
 function sourcesBlock(sources, maxChars = 5000) {
   if (!Array.isArray(sources) || !sources.length) return '（本次未获取到可用联网资料，请基于你已有的准确知识编写，不要虚构引用或链接。）';
   let out = '';
@@ -2509,13 +2592,30 @@ function buildLessonPrompt(role, outline, plan, order, sources) {
 function buildBankPrompt(role, sources, opts = {}) {
   const more = opts.more === true;
   const count = int(opts.count, 10, 4, 16);
+  const focusSkill = clip(opts.focusSkill, 40);
+  const focusKind = normalizeKind(opts.focusKind);
+  const focusKindLabel = focusKind ? kindLabelZh(focusKind) : '';
   const existingStems = Array.isArray(opts.existingStems) ? opts.existingStems.slice(0, 60).filter(Boolean) : [];
-  const baseRule = more
-    ? `1. 共 ${count} 道新题，必须是已有题目之外的新增补充题；优先补充基础概念、易错点、同类变式或尚未覆盖的考点。选择题与填空题侧重基础巩固，简答/编程侧重综合理解。题型必须混合：single 2-3 道、multiple 2 道、truefalse 1-2 道、fillblank 2-3 道、short 1-2 道；仅当岗位实际涉及编程时加入 code 1 道，非技术岗位不要强行出编程题。`
-    : '1. 共 14-16 道题，覆盖岗位核心技能、基础概念与面试高频考点，不能只围绕简历已有技能；请参考资料中的岗位学习路线（技术岗位参考 Roadmap）和开源题库/面经来选择考点。选择题与填空题应侧重基础巩固（概念、术语、命令、关键结论），简答/编程侧重综合理解。题型必须混合：single 3-4 道、multiple 2-3 道、truefalse 2 道、fillblank 3-4 道、short 2-3 道；仅当岗位实际涉及编程时加入 code 1-2 道，文商医法、教育、设计、运营、职能等非技术岗位不要强行出编程题。';
+  let baseRule;
+  if (focusKind || focusSkill) {
+    const targetParts = [];
+    if (focusSkill) targetParts.push(`专项技能「${focusSkill}」`);
+    if (focusKind) targetParts.push(`专项题型「${focusKindLabel}（kind:${focusKind}）」`);
+    const kindRule = focusKind
+      ? `所有题目 kind 必须为 ${focusKind}，不要输出其他题型；`
+      : '题型继续混合：single 2-3 道、multiple 2 道、truefalse 1-2 道、fillblank 2-3 道、short 1-2 道；仅当岗位实际涉及编程时加入 code 1 道，非技术岗位不要强行出编程题；';
+    const tagRule = focusSkill ? `每题 skillTags 必须包含「${focusSkill}」` : 'skillTags 从岗位技能中选择';
+    baseRule = `1. 本次为专项补充：共 ${count} 道新题，必须围绕${targetParts.join('、')}，且不能与已有题目重复或只改几个字。${kindRule}知识点必须聚焦该专项，优先覆盖高频考点、易错点、同类变式和实际应用；${tagRule}。`;
+  } else {
+    baseRule = more
+      ? `1. 共 ${count} 道新题，必须是已有题目之外的新增补充题；优先补充基础概念、易错点、同类变式或尚未覆盖的考点。选择题与填空题侧重基础巩固，简答/编程侧重综合理解。题型必须混合：single 2-3 道、multiple 2 道、truefalse 1-2 道、fillblank 2-3 道、short 1-2 道；仅当岗位实际涉及编程时加入 code 1 道，非技术岗位不要强行出编程题。`
+      : '1. 共 14-16 道题，覆盖岗位核心技能、基础概念与面试高频考点，不能只围绕简历已有技能；请参考资料中的岗位学习路线（技术岗位参考 Roadmap）和开源题库/面经来选择考点。选择题与填空题应侧重基础巩固（概念、术语、命令、关键结论），简答/编程侧重综合理解。题型必须混合：single 3-4 道、multiple 2-3 道、truefalse 2 道、fillblank 3-4 道、short 2-3 道；仅当岗位实际涉及编程时加入 code 1-2 道，文商医法、教育、设计、运营、职能等非技术岗位不要强行出编程题。';
+  }
   return [
     '你是「能力学院」的题库专家。请为下面的目标岗位出一套中文练习题，只输出 JSON，不要输出任何解释或 Markdown 代码块。',
     `目标岗位：${role.title || ''}；城市：${role.city || '不限'}；核心技能：${(role.skills || []).join('、') || '（未提供）'}`,
+    focusSkill ? `本次专项技能：${focusSkill}（所有题目必须围绕该技能，skillTags 必须包含该技能名称）` : '',
+    focusKind ? `本次专项题型：${focusKindLabel}（kind 固定为 ${focusKind}，所有题目必须为该题型）` : '',
     '【联网资料（含公开网页、GitHub Roadmap、GitHub 高星开源课程/题库；仅作考点参考，如与准确知识冲突，以准确知识为准）】\n' + sourcesBlock(sources, 6500),
     more && existingStems.length ? '【已有题目（不要重复，也不要只改几个字）】\n' + existingStems.map((s, i) => `${i + 1}. ${clip(s, 140)}`).join('\n') : '',
     '要求：',
@@ -3428,8 +3528,9 @@ export function registerAcademyRoutes(app, deps = {}) {
   }
 
   // ---- 岗位题库生成 ----
-  async function generateQuestionBank(role, { sources, force, provider, log, prog, more = false, count = 10 }) {
+  async function generateQuestionBank(role, { sources, force, provider, log, prog, more = false, count = 10, focusSkill = '', focusKind = '' }) {
     const say = typeof log === 'function' ? log : () => {};
+    const wantKind = normalizeKind(focusKind);
     const bankFilter = {
       roleId: role.roleId, phase: 'practice', source: 'generated',
       $or: [{ lessonId: '' }, { lessonId: null }, { lessonId: { $exists: false } }],
@@ -3466,6 +3567,8 @@ export function registerAcademyRoutes(app, deps = {}) {
         });
         if (!f) continue;
         if (onlyCode && f.kind !== 'code') continue;
+        if (wantKind && f.kind !== wantKind) continue;
+        if (focusSkill) f.skillTags = mergeFocusSkill(f.skillTags, focusSkill);
         const h = hashStem(f.stem);
         if (localSeen.has(h) || existingHashes.has(h)) continue;
         localSeen.add(h);
@@ -3475,15 +3578,16 @@ export function registerAcademyRoutes(app, deps = {}) {
       return out.length ? out : null;
     };
 
-    const prompt = buildBankPrompt(role, sources, { more, count, existingStems: allExisting.map((q) => q.stem) });
+    const prompt = buildBankPrompt(role, sources, { more, count, existingStems: allExisting.map((q) => q.stem), focusSkill, focusKind: wantKind || '' });
     const first = await callLLM('questions', provider, prompt, bankOpts, (data) => collect(data, false), say);
     const warnings = [];
     let usedProvider = first.provider;
     let usedModel = first.model;
     const questions = [...first.data];
 
-    if (rolePrefersCode(role) && !questions.some((q) => q.kind === 'code')) {
-      await say('模型未返回可用的编程题，追加一次编程题生成…');
+    const needCode = wantKind === 'code' || (!wantKind && rolePrefersCode(role));
+    if (needCode && !questions.some((q) => q.kind === 'code')) {
+      await say(wantKind === 'code' ? '模型未返回可用的专项编程题，追加一次编程题生成…' : '模型未返回可用的编程题，追加一次编程题生成…');
       try {
         const codePrompt = buildCodeQuestionPrompt(role, sources);
         const codeRes = await callLLM(
@@ -3496,7 +3600,7 @@ export function registerAcademyRoutes(app, deps = {}) {
           if (questions.some((q) => hashStem(q.stem) === h)) continue;
           questions.push(f);
         }
-        if (!questions.some((q) => q.kind === 'code')) warnings.push('未能生成可评测的编程题');
+        if (!questions.some((q) => q.kind === 'code')) warnings.push(wantKind === 'code' ? '未能生成可评测的专项编程题' : '未能生成可评测的编程题');
       } catch (e) {
         const w = '未能生成可评测的编程题：' + clip(errMsg(e), 200);
         warnings.push(w);
@@ -3504,7 +3608,7 @@ export function registerAcademyRoutes(app, deps = {}) {
       }
     }
     if (questions.length < 4) {
-      const w = `本次仅生成 ${questions.length} 道有效题目（少于预期的 10-12 道）`;
+      const w = `本次仅生成 ${questions.length} 道有效${focusSkill || wantKind ? '专项' : ''}题目（少于预期的 10-12 道）`;
       warnings.push(w);
       await say(w);
     }
@@ -3526,7 +3630,8 @@ export function registerAcademyRoutes(app, deps = {}) {
       if (oldIds.length) await LearningQuestion.deleteMany({ questionId: { $in: oldIds } });
     }
     const codeCount = docs.filter((d) => d.kind === 'code').length;
-    await say(`${more ? '已补充' : '岗位题库已生成'}：${docs.length} 道题（编程题 ${codeCount} 道，provider=${usedProvider}）`);
+    const focusText = [focusSkill ? `技能 ${focusSkill}` : '', wantKind ? `题型 ${kindLabelZh(wantKind)}` : ''].filter(Boolean).join(' / ');
+    await say(`${more ? (focusText ? `已补充专项题（${focusText}）` : '已补充') : '岗位题库已生成'}：${docs.length} 道题（编程题 ${codeCount} 道，provider=${usedProvider}）`);
     void prog;
     return {
       skipped: false, created: docs.length, total: docs.length, code: codeCount,
@@ -3535,15 +3640,18 @@ export function registerAcademyRoutes(app, deps = {}) {
   }
 
   // ---- 从 GitHub 开源题库导入已有 Q&A（非模型生成，带来源与星标）----
-  async function importGitHubQuestions(role, questionDocs, log, articleQAs = []) {
+  async function importGitHubQuestions(role, questionDocs, log, articleQAs = [], opts = {}) {
     const say = typeof log === 'function' ? log : () => {};
+    const focusSkill = clip(opts.focusSkill, 40);
+    const focusKind = normalizeKind(opts.focusKind);
     const docsList = Array.isArray(questionDocs) ? questionDocs.filter((x) => x && x.repo && x.readme) : [];
     const articleList = Array.isArray(articleQAs) ? articleQAs.filter((x) => x && x.repo && Array.isArray(x.qas) && x.qas.length) : [];
     if (!docsList.length && !articleList.length) return { skipped: true, created: 0, total: 0, warnings: [] };
     const MAX_TOTAL = 160;
     const MAX_PER_REPO = 40;
     const MAX_PER_RUN = 80;
-    const existing = await LearningQuestion.find({ roleId: role.roleId, source: 'github' }, { stemHash: 1, stem: 1 }).lean();
+    // 合规导入上限只统计带许可证信息的公开来源题；本地自用补充题库（sourceLicense 为空）不计入
+    const existing = await LearningQuestion.find({ roleId: role.roleId, source: 'github', sourceLicense: { $ne: '' } }, { stemHash: 1, stem: 1 }).lean();
     if (existing.length >= MAX_TOTAL) {
       await say(`GitHub 开源题库已导入 ${existing.length} 道，达到上限，跳过`);
       return { skipped: true, created: 0, total: existing.length, warnings: [] };
@@ -3581,6 +3689,9 @@ export function registerAcademyRoutes(app, deps = {}) {
         if (created >= MAX_PER_RUN || existing.length + created >= MAX_TOTAL) break;
         if ((perRepo.get(repo.full_name) || 0) >= MAX_PER_REPO) break;
         if (!qa || !qa.stem) continue;
+        const qaKind = normalizeKind(qa.kind) === 'single' ? 'single' : 'short';
+        if (focusKind && qaKind !== focusKind) continue;
+        if (focusSkill && !qaMatchesFocusSkill(qa, focusSkill)) continue;
         const h = hashStem(qa.stem);
         if (hashes.has(h)) continue;
         const isChoice = normalizeKind(qa.kind) === 'single';
@@ -3592,7 +3703,10 @@ export function registerAcademyRoutes(app, deps = {}) {
               explanation: qa.explanation || '',
               keywords: Array.isArray(qa.keywords) ? qa.keywords : [],
               difficulty: 'medium',
-              skillTags: Array.isArray(qa.skillTags) && qa.skillTags.length ? qa.skillTags : mergeSkills((role.skills || []).slice(0, 2), [], 2),
+              skillTags: mergeFocusSkill(
+                Array.isArray(qa.skillTags) && qa.skillTags.length ? qa.skillTags : mergeSkills((role.skills || []).slice(0, 2), [], 2),
+                focusSkill,
+              ),
               points: 2, phase: 'practice', source: 'github', roleId: role.roleId,
               sourceUrl: repo.html_url, sourceRepo: repo.full_name, sourceStars: repo.stars, sourceLicense: repo.license || '',
             }, { sourceDefault: 'github' });
@@ -3620,8 +3734,11 @@ export function registerAcademyRoutes(app, deps = {}) {
           typescript: ['TypeScript'], webpack: ['前端工程化'], NodeJS: ['Node.js'],
           algorithm: ['数据结构与算法'], design: ['设计模式'], git: ['Git'], linux: ['Linux'],
         };
-        const importedTags = (qa.category && categoryTags[qa.category])
-          || (detectedTags.length ? detectedTags : mergeSkills((role.skills || []).slice(0, 2), [], 2));
+        const importedTags = mergeFocusSkill(
+          (qa.category && categoryTags[qa.category])
+            || (detectedTags.length ? detectedTags : mergeSkills((role.skills || []).slice(0, 2), [], 2)),
+          focusSkill,
+        );
         await LearningQuestion.create({
           questionId: crypto.randomUUID(),
           kind: 'short', stem, options: [], answer, referenceAnswer: answer,
@@ -3647,6 +3764,70 @@ export function registerAcademyRoutes(app, deps = {}) {
     return { created, total: existing.length + created, repoStats, warnings };
   }
 
+  // ---- 本地自用题库补充（仓库外可选脚本；公开安装默认不存在，不影响合规路径） ----
+  async function importLocalFocusQuestions(role, focusSkill, focusKind, log) {
+    const say = typeof log === 'function' ? log : () => {};
+    const skill = clip(focusSkill, 40);
+    const wantKind = normalizeKind(focusKind);
+    if (!skill && !wantKind) return { created: 0, skipped: true, repoStats: [], warnings: [] };
+    const localDir = path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'job-insight', 'local-tools');
+    const file = path.join(localDir, 'focus-extra-banks.mjs');
+    if (!fs.existsSync(file)) return { created: 0, skipped: true, repoStats: [], warnings: [] };
+    let items = [];
+    try {
+      const mod = await import(pathToFileURL(file).href + '?t=' + Date.now());
+      if (typeof mod.fetchFocusQuestions !== 'function') return { created: 0, skipped: true, repoStats: [], warnings: [] };
+      items = await mod.fetchFocusQuestions({
+        role: { title: role.title || '', skills: Array.isArray(role.skills) ? role.skills : [] },
+        skill, kind: wantKind || '', max: 40,
+      });
+    } catch (e) {
+      const w = '本地自用专项题库读取失败：' + clip(errMsg(e), 200);
+      await say(w);
+      return { created: 0, skipped: true, repoStats: [], warnings: [w] };
+    }
+    if (!Array.isArray(items) || !items.length) return { created: 0, skipped: false, repoStats: [], warnings: [] };
+    const allExisting = await LearningQuestion.find({ roleId: role.roleId }, { stemHash: 1, stem: 1, order: 1 }).lean();
+    const hashes = new Set(allExisting.map((q) => q.stemHash || hashStem(q.stem || '')));
+    let maxOrder = allExisting.reduce((m, q) => Math.max(m, Number(q.order) || 0), 0);
+    const now = new Date();
+    const docs = [];
+    const perRepo = new Map();
+    const repoSet = new Set();
+    for (const raw of items.slice(0, 600)) {
+      if (docs.length >= 40) break;
+      if (!raw || !raw.stem) continue;
+      const k = normalizeKind(raw.kind) || 'short';
+      if (wantKind && k !== wantKind) continue;
+      try {
+        const fields = normalizeQuestionFields({
+          ...raw, kind: k, roleId: role.roleId, courseId: '', lessonId: '', phase: 'practice', source: 'github',
+          difficulty: raw.difficulty || 'medium', points: raw.points || defaultPoints(k),
+          skillTags: mergeFocusSkill(raw.skillTags, skill), explanation: raw.explanation || '',
+          sourceLicense: raw.sourceLicense || '', sourceUrl: raw.sourceUrl || '',
+          sourceRepo: raw.sourceRepo || 'local-extra', sourceStars: raw.sourceStars || 0,
+          active: true,
+        }, { sourceDefault: 'github' });
+        const h = hashStem(fields.stem);
+        if (hashes.has(h)) continue;
+        const repo = fields.sourceRepo || 'local-extra';
+        if ((perRepo.get(repo) || 0) >= 40) continue;
+        hashes.add(h);
+        perRepo.set(repo, (perRepo.get(repo) || 0) + 1);
+        maxOrder += 1;
+        docs.push({
+          questionId: crypto.randomUUID(), ...fields,
+          explanation: fields.explanation || `来自本地自用开源题库 ${repo}（未声明许可证；仅本地自用）；已整理为${kindLabelZh(k)}，参考答案仅供参考。`,
+          order: maxOrder, stemHash: h, createdAt: now, updatedAt: now,
+        });
+        repoSet.add(repo);
+      } catch { /* 单题格式不合规则跳过 */ }
+    }
+    if (docs.length) await LearningQuestion.insertMany(docs, { ordered: false });
+    if (docs.length) await say(`本地自用专项题库：已补充 ${docs.length} 道题（${[...repoSet].join('、')}，仅保存在本机）`);
+    return { created: docs.length, skipped: false, repoStats: [...repoSet], warnings: [] };
+  }
+
   // ---- 后台任务执行 ----
   async function runJob(jobId) {
     let job = null;
@@ -3660,6 +3841,8 @@ export function registerAcademyRoutes(app, deps = {}) {
     const provider = ['deepseek', 'local'].includes(options.provider) ? options.provider : 'auto';
     const difficulty = ['easy', 'medium', 'hard'].includes(options.difficulty) ? options.difficulty : 'medium';
     const targetCourseId = clip(options.courseId, 80);
+    const focusSkill = kind === 'more_questions' ? clip(options.skill, 40) : '';
+    const focusKind = kind === 'more_questions' && KINDS.includes(options.questionKind) ? options.questionKind : '';
     const log = (line) => appendJobLog(jobId, line);
     const prog = makeProgress(jobId);
     try {
@@ -3727,12 +3910,26 @@ export function registerAcademyRoutes(app, deps = {}) {
             : `岗位能力范围已整理为 ${mergedSkills.length} 项（按岗位专业能力）`);
         }
       } catch (e) { await log('扩展角色技能范围失败：' + errMsg(e)); }
+      let focusArticleQAs = [];
+      if (kind === 'more_questions' && (focusSkill || focusKind)) {
+        await prog.phase('research', '正在检索专项资料与合规开源题库…');
+        try {
+          const focusRes = await researchFocus(role, focusSkill, focusKind, log);
+          if (focusRes && Array.isArray(focusRes.sources)) sources.push(...focusRes.sources);
+          if (focusRes && Array.isArray(focusRes.articleQAs)) focusArticleQAs = focusRes.articleQAs;
+        } catch (e) {
+          await log('专项资料检索失败，将基于已有资料生成：' + clip(errMsg(e), 200));
+        }
+      }
       let resumeBrief = '';
       try {
         if (typeof D.getResume === 'function') resumeBrief = resumeBriefForRole(role, await D.getResume());
       } catch { resumeBrief = ''; }
 
-      const result = { kind, sources: sources.length, lessonsGenerated: 0, lessonsSkipped: 0, questionsCreated: 0, warnings: [] };
+      const result = {
+        kind, sources: sources.length, lessonsGenerated: 0, lessonsSkipped: 0, questionsCreated: 0, warnings: [],
+        focus: { skill: focusSkill, questionKind: focusKind },
+      };
       if (kind === 'more_lessons') {
         await prog.phase('outline', '正在规划补充知识点…');
         await log(`开始补充知识点：计划新增 ${lessonCount} 节课`);
@@ -3753,12 +3950,16 @@ export function registerAcademyRoutes(app, deps = {}) {
       }
       if (kind === 'questions' || kind === 'all' || kind === 'more_questions') {
         const isMoreQuestions = kind === 'more_questions';
+        const mergedArticleQAs = isMoreQuestions ? [...focusArticleQAs, ...(Array.isArray(research.articleQAs) ? research.articleQAs : [])] : (research.articleQAs || []);
         const hasGithubQuestions = (Array.isArray(research.questionDocs) && research.questionDocs.length)
-          || (Array.isArray(research.articleQAs) && research.articleQAs.length);
+          || mergedArticleQAs.length;
         if (hasGithubQuestions) {
           await prog.phase('questions', '正在导入 GitHub 开源题库…');
           try {
-            const githubImport = await importGitHubQuestions(role, research.questionDocs || [], log, research.articleQAs || []);
+            const githubImport = await importGitHubQuestions(role, research.questionDocs || [], log, mergedArticleQAs, {
+              focusSkill: isMoreQuestions ? focusSkill : '',
+              focusKind: isMoreQuestions ? focusKind : '',
+            });
             result.githubQuestions = githubImport;
             result.questionsCreated += githubImport.created || 0;
             if (Array.isArray(githubImport.warnings)) result.warnings.push(...githubImport.warnings);
@@ -3768,11 +3969,24 @@ export function registerAcademyRoutes(app, deps = {}) {
             await log(w);
           }
         }
+        if (isMoreQuestions && (focusSkill || focusKind)) {
+          await prog.phase('questions', '正在读取本地自用专项题库…');
+          try {
+            const localImport = await importLocalFocusQuestions(role, focusSkill, focusKind, log);
+            result.localExtraQuestions = localImport;
+            result.questionsCreated += localImport.created || 0;
+            if (Array.isArray(localImport.warnings)) result.warnings.push(...localImport.warnings);
+          } catch (e) {
+            const w = '读取本地自用专项题库失败：' + clip(errMsg(e), 200);
+            result.warnings.push(w);
+            await log(w);
+          }
+        }
         await prog.phase('questions', isMoreQuestions ? '正在生成更多补充题目…' : '正在生成岗位练习题库…');
         await prog.set(prog.current, Math.max(prog.total, prog.current + 1), isMoreQuestions ? '正在生成更多补充题目…' : '正在生成岗位练习题库…');
         const bankRes = await generateQuestionBank(role, {
           sources, force: isMoreQuestions ? false : force, provider, log, prog,
-          more: isMoreQuestions, count: 10,
+          more: isMoreQuestions, count: 10, focusSkill: isMoreQuestions ? focusSkill : '', focusKind: isMoreQuestions ? focusKind : '',
         });
         result.questions = bankRes;
         result.questionsCreated += bankRes.created || 0;
@@ -4521,6 +4735,13 @@ export function registerAcademyRoutes(app, deps = {}) {
     }
     const provider = ['auto', 'deepseek', 'local'].includes(providerRaw) ? providerRaw : 'auto';
     const targetCourseId = clip(body.courseId, 80);
+    const focusSkill = kind === 'more_questions' ? clip(body.skill, 40) : '';
+    let focusKind = '';
+    if (body.questionKind !== undefined && body.questionKind !== null && body.questionKind !== '') {
+      focusKind = normalizeKind(body.questionKind);
+      if (!focusKind) throw bad('questionKind 必须为 single / multiple / truefalse / fillblank / short / code 之一', 'invalid_question_kind');
+    }
+    if (kind !== 'more_questions') focusKind = '';
     if (kind === 'more_lessons' && targetCourseId) {
       const targetCourse = await LearningCourse.findOne({ courseId: targetCourseId, roleId }).lean();
       if (!targetCourse) throw httpError(404, 'course_not_found', '课程不存在或不属于当前岗位');
@@ -4542,7 +4763,7 @@ export function registerAcademyRoutes(app, deps = {}) {
       await LearningJob.create({
         jobId, roleId, kind, status: 'running', phase: 'queued', message: '任务已创建，等待开始',
         progress: { current: 0, total: 0, percent: 0 }, logs: [], error: '', result: null,
-        options: { force, lessonCount, provider, difficulty, courseId: targetCourseId }, createdAt: now, updatedAt: now,
+        options: { force, lessonCount, provider, difficulty, courseId: targetCourseId, skill: focusSkill, questionKind: focusKind }, createdAt: now, updatedAt: now,
       });
       setImmediate(() => {
         Promise.resolve()

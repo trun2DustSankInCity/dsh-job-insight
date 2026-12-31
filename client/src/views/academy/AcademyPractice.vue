@@ -73,28 +73,46 @@
           </div>
           <template v-else>
             <div class="academy-skill-grid">
-              <button
-                type="button"
+              <div
                 class="academy-skill-card"
                 :class="{ 'is-active': !selectedSkill }"
+                role="button"
+                tabindex="0"
+                :aria-pressed="!selectedSkill"
                 @click="selectedSkill = ''"
+                @keydown.enter="selectedSkill = ''"
+                @keydown.space.prevent="selectedSkill = ''"
               >
                 <span class="academy-skill-card-name">全部技能</span>
                 <span class="academy-skill-card-meta">新题 {{ overall.fresh }} · 错题 {{ overall.wrong }} · 已做 {{ overall.attempted }}/{{ overall.total }}</span>
                 <span class="academy-skill-card-bar" aria-hidden="true"><span :style="{ width: donePercent(overall) + '%' }"></span></span>
-              </button>
-              <button
+              </div>
+              <div
                 v-for="s in skills"
                 :key="s.name"
-                type="button"
                 class="academy-skill-card"
                 :class="{ 'is-active': selectedSkill === s.name, 'is-empty': s.fresh === 0 }"
+                role="button"
+                tabindex="0"
+                :aria-pressed="selectedSkill === s.name"
                 @click="selectedSkill = s.name"
+                @keydown.enter="selectedSkill = s.name"
+                @keydown.space.prevent="selectedSkill = s.name"
               >
                 <span class="academy-skill-card-name">{{ s.name }}</span>
                 <span class="academy-skill-card-meta">新题 {{ s.fresh }} · 错题 {{ s.wrong }} · 已做 {{ s.attempted }}/{{ s.total }}</span>
-                <span class="academy-skill-card-bar" aria-hidden="true"><span :style="{ width: donePercent(s) + '%' }"></span></span>
-              </button>
+                <span class="academy-skill-card-foot">
+                  <span class="academy-skill-card-bar" aria-hidden="true"><span :style="{ width: donePercent(s) + '%' }"></span></span>
+                  <button
+                    v-if="s.name !== '综合'"
+                    type="button"
+                    class="academy-skill-card-more"
+                    :disabled="acquiring"
+                    :title="'获取更多「' + s.name + '」专项题'"
+                    @click.stop="acquireMore({ skill: s.name })"
+                  >获取更多</button>
+                </span>
+              </div>
             </div>
 
             <div class="academy-practice-start-row">
@@ -120,6 +138,25 @@
             <p v-if="availableFresh === 0" class="academy-practice-empty-hint">
               这个分类已经没有未做的新题了。可以到「错题本」强化错题，或切换到其他技能 / 岗位继续练习。
             </p>
+
+            <div class="academy-acquire-row">
+              <div class="academy-acquire-head">
+                <span class="academy-acquire-title">按题型获取更多专项题</span>
+                <span class="academy-acquire-sub">公开版来源：许可证白名单开源题库、公开资料检索与 AI 定向出题；本地自用会合并本地题库，上传版本保持合规</span>
+              </div>
+              <div class="academy-acquire-buttons">
+                <button
+                  v-for="k in QUESTION_KINDS"
+                  :key="k.value"
+                  type="button"
+                  class="academy-count-btn academy-acquire-kind-btn"
+                  :disabled="acquiring"
+                  :title="selectedSkill ? '获取更多「' + selectedSkill + '」的' + k.label + '专项题' : '获取更多' + k.label + '专项题'"
+                  @click="acquireMore({ skill: selectedSkill || '', questionKind: k.value })"
+                >获取更多{{ k.label }}</button>
+              </div>
+              <div v-if="acquiring" class="academy-acquire-status">正在获取「{{ acquiringLabel }}」的专项题，需要检索资料并生成，通常 30–90 秒，请稍候…</div>
+            </div>
           </template>
         </div>
       </template>
@@ -426,6 +463,8 @@ const skillsLoading = ref(false);
 const selectedSkill = ref('');
 const practiceCount = ref(10);
 const starting = ref(false);
+const acquiring = ref(false);
+const acquiringLabel = ref('');
 const session = ref(null);
 
 const selectedSkillData = computed(() => (selectedSkill.value ? skills.value.find((s) => s.name === selectedSkill.value) : null));
@@ -488,6 +527,57 @@ async function startSkillSession() {
     ElMessage.error('开始练习失败：' + ((e && e.message) || '请稍后重试'));
   } finally {
     starting.value = false;
+  }
+}
+
+// 按技能 / 题型向目标岗位补充专项题
+async function acquireMore(opts = {}) {
+  if (acquiring.value) return;
+  const rid = fs(filters.roleId) || (roles.value.length === 1 ? roleIdOf(roles.value[0]) : '');
+  if (!rid) {
+    ElMessage.warning('请先在上方选择目标岗位，再获取该专项的更多题目');
+    return;
+  }
+  const skillName = opts.skill || '';
+  const qk = opts.questionKind || '';
+  acquiring.value = true;
+  acquiringLabel.value = [skillName, qk ? kindLabel(qk) : ''].filter(Boolean).join(' · ') || '全部题型';
+  try {
+    const body = { kind: 'more_questions', provider: 'auto' };
+    if (skillName) body.skill = skillName;
+    if (qk) body.questionKind = qk;
+    const res = await apiSend('/academy/roles/' + encodeURIComponent(rid) + '/generate', 'POST', body);
+    const jobId = res && res.jobId;
+    if (!jobId) throw new Error('未返回任务编号');
+    let job = null;
+    const deadline = Date.now() + 240000;
+    while (Date.now() < deadline) {
+      await sleep(1500);
+      const j = await apiGet('/academy/jobs/' + encodeURIComponent(jobId));
+      job = j && j.job;
+      if (job && job.status !== 'running') break;
+    }
+    if (!job) {
+      ElMessage.warning('专项题任务仍在后台运行，请稍后刷新查看');
+      return;
+    }
+    if (job.status === 'done') {
+      const created = Number(job.result && job.result.questionsCreated) || 0;
+      if (created > 0) {
+        ElMessage.success('已补充 ' + created + ' 道「' + acquiringLabel.value + '」专项题');
+      } else {
+        const warnings = job.result && Array.isArray(job.result.warnings) ? job.result.warnings : [];
+        ElMessage.warning(warnings.length ? '没有新增题目：' + warnings[0] : '没有新增题目，可能该专项已覆盖或资料不足');
+      }
+      await refreshPracticeStats();
+    } else {
+      ElMessage.error('获取专项题失败：' + (job.error || job.message || '请稍后重试'));
+    }
+  } catch (e) {
+    ElMessage.error('获取专项题失败：' + ((e && e.message) || '请稍后重试'));
+  } finally {
+    acquiring.value = false;
+    acquiringLabel.value = '';
   }
 }
 
