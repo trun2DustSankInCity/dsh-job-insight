@@ -29,7 +29,7 @@
 
    ```powershell
    npm pack
-   dsh plugin --profile desktop add ".\dsh-job-insight-0.8.1.tgz"
+   dsh plugin --profile desktop add ".\dsh-job-insight-0.8.2.tgz"
    ```
 
    或在 DSH 插件管理器中直接选择本地目录 / 本地包文件。
@@ -54,7 +54,7 @@
 
 ## 三、首次使用（初始化向导）
 
-点击工具栏「初始化向导」（也就是门户的 `#/setup`）后，在主面板内完成：
+点击工具栏「初始化向导」（工具栏会打开门户的 `#/setup?from=menu`）后，在主面板内完成：
 
 1. **MongoDB 数据库**：本机已有则直接连接；没有时按提示选择安装目录并从 MongoDB 官方源下载（约 810MB，自动校验 SHA256、解压、配置仅本机监听并启动）。
 2. **Python 运行环境**：显示版本与依赖缺失告知；用于简历 PDF/DOCX 解析、职位采集与向量化。
@@ -94,7 +94,7 @@ dsh plugin --profile desktop remove dsh-job-insight
 
 ## 七、常见问题
 
-- **没有看到入口**：确认安装的是 0.8.1 或更新版本且已启用 `dsh-job-insight`；确认 DSH 为 0.4.0-rc.1 或兼容的 0.4.x。
+- **没有看到入口**：确认安装的是 0.8.2 或更新版本且已启用 `dsh-job-insight`；确认 DSH 为 0.4.0-rc.1 或兼容的 0.4.x。
 - **仍显示旧的全屏页面**：客户端/浏览器仍缓存旧 bundle；刷新页面或重启 DSH。新版不会创建 `dsh-job-insight-overlay`。
 - **服务连接失败**：查看 `%DSH_HOME%\job-insight\service.log`；确认 Node 服务能启动、8787 起至少 40 个端口内有空闲端口。错误态点“重试”会立即重新探测；Host 也会在约 15 秒后自动再尝试启动。
 - **MongoDB 未启动**：在初始化向导点「测试连接」或按提示启动/安装；HTTP 服务本身仍会启动并显示向导。

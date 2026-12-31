@@ -86,7 +86,7 @@ dsh plugin --profile desktop add "D:\path\to\dsh-job-insight"
 
 ```powershell
 npm pack
-dsh plugin --profile desktop add ".\dsh-job-insight-0.8.1.tgz"
+dsh plugin --profile desktop add ".\dsh-job-insight-0.8.2.tgz"
 ```
 
 离线包也可以直接在 DSH 插件管理器中选择添加本地文件。
@@ -96,7 +96,7 @@ dsh plugin --profile desktop add ".\dsh-job-insight-0.8.1.tgz"
 1. 首次打开左侧 **职业洞察** 默认进入 **初始化向导**；未确认初始化前，每次进入都会先到向导。
 2. 确认 MongoDB、Python、本地模型（可选）与内网访问设置。内网访问默认关闭。
 3. 在「职业信息获取（后台能力）」卡片确认采集范围；确认后可选择是否开启每日自动获取。
-4. 点击右上角 **确认完成初始化**，之后每次进入默认打开 **数据总览**；仍可从工具栏重新打开初始化向导。
+4. 点击右上角 **确认完成初始化**，之后每次进入默认打开 **数据总览**；即使上次停留在初始化向导，重新打开面板也会回到数据总览，仍可从工具栏手动重新打开向导。
 5. 在「我的简历」上传并**保存**简历；只有已保存到数据库的简历才算数，浏览器草稿不算。
 6. 有已保存简历且已同意采集范围后，后台可在每天 `08:00` 后自动获取（实际检查周期为 10 分钟，仅 DSH/插件服务运行时执行）。
 

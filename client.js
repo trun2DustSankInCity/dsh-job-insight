@@ -148,10 +148,15 @@ window.__ModuleLoader__.load({
         .finally(() => clearTimeout(timer));
     }
 
+    function isSetupHash(hash) {
+      return /^#\/setup(?:\?|\/|$)/.test(String(hash || ''));
+    }
+
     let rememberedRoute = '#/';
     try {
       const savedRoute = window.sessionStorage.getItem('dsh-job-insight.route');
-      if (typeof savedRoute === 'string' && savedRoute.startsWith('#/') && savedRoute.length < 512) rememberedRoute = savedRoute;
+      if (typeof savedRoute === 'string' && savedRoute.startsWith('#/') && savedRoute.length < 512 && !isSetupHash(savedRoute)) rememberedRoute = savedRoute;
+      else if (typeof savedRoute === 'string' && isSetupHash(savedRoute)) window.sessionStorage.removeItem('dsh-job-insight.route');
     } catch { /* storage may be unavailable */ }
 
     async function discoverRuntime() {
@@ -230,9 +235,12 @@ window.__ModuleLoader__.load({
           const data = event.data;
           if (!data || data.type !== 'job-insight:route') return;
           const hash = typeof data.hash === 'string' && data.hash.startsWith('#/') && data.hash.length < 512 ? data.hash : '#/';
-          rememberedRoute = hash;
+          // 初始化向导只作为当前会话的手动入口，不写入默认路由记忆，避免下次打开面板仍进入向导。
+          if (!isSetupHash(hash)) {
+            rememberedRoute = hash;
+            try { window.sessionStorage.setItem('dsh-job-insight.route', hash); } catch { /* storage may be unavailable */ }
+          }
           routeRef.current = hash;
-          try { window.sessionStorage.setItem('dsh-job-insight.route', hash); } catch { /* storage may be unavailable */ }
         }
         window.addEventListener('message', onMessage);
         return () => window.removeEventListener('message', onMessage);
@@ -241,7 +249,7 @@ window.__ModuleLoader__.load({
       const openSetup = React.useCallback(() => {
         const frame = iframeRef.current;
         if (!frame || !frame.contentWindow || !runtime.url) return;
-        frame.contentWindow.postMessage({ type: 'job-insight:navigate', hash: '#/setup' }, runtime.url);
+        frame.contentWindow.postMessage({ type: 'job-insight:navigate', hash: '#/setup?from=menu' }, runtime.url);
       }, [runtime.url]);
 
       const message = runtime.error || '';
