@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { registerSetupRoutes, getConfig } from './setup.js';
 import { registerCollectionRoutes, stopActiveChildren } from './collection.js';
+import { registerAcademyRoutes } from './academy.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8787);
@@ -408,7 +409,7 @@ app.get('/api/health', (req, res) => {
   res.json({
     ok: mongoose.connection.readyState === 1,
     service: 'dsh-job-insight',
-    version: process.env.JOB_INSIGHT_VERSION || '0.3.5',
+    version: process.env.JOB_INSIGHT_VERSION || '0.4.0',
     protocol: 2,
     pid: process.pid,
     db: ['disconnected', 'connected', 'connecting', 'disconnecting'][mongoose.connection.readyState] || 'unknown',
@@ -1357,6 +1358,12 @@ app.post('/api/refresh', async (req, res) => {
 
 registerSetupRoutes(app);
 registerCollectionRoutes(app);
+registerAcademyRoutes(app, {
+  callDeepSeekJson,
+  callOllamaJson,
+  getConfig,
+  getResume: async () => serializeResume(await ensureResume()),
+});
 app.locals.onCollectionDone = () => { try { invalidateCache(); } catch { /* ignore */ } };
 
 // Assets used only by the DSH-embedded portal view. The normal standalone portal

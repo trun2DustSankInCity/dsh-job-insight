@@ -25,6 +25,8 @@
 
 以及这些组件各自依赖的其他小型工具库（通常为 MIT / ISC / BSD）。完整许可证文本、版权声明与 Apache ECharts NOTICE 见 [THIRD_PARTY_LICENSES/frontend-npm.txt](THIRD_PARTY_LICENSES/frontend-npm.txt)。其中 `@vue/devtools-api@6.6.4` 与 `lodash-unified@1.0.3` 的安装包未附 LICENSE 文件，`package.json` 声明为 MIT，作者与许可证信息已在汇总文件中注明，原始文本可在各上游仓库核对。
 
+开发构建工具（`vite`、`esbuild`、`rollup`、`@vitejs/plugin-vue`、`@types/estree`、`fdir`、`picomatch`、`tinyglobby`、`fsevents` 等，均为 MIT 许可）仅用于从 `client/` 源码构建门户，不随编译产物分发，版本见 `client/package-lock.json`。
+
 ## 二、Node.js 后端依赖
 
 `package.json` 直接依赖：
@@ -62,7 +64,22 @@ Python 依赖**不随仓库打包**，需要用户按 README / 初始化向导�
 
 本项目早期内部版本的门户界面曾包含《全境封锁》（Tom Clancy's The Division）系列主题（包括 SHD / Rogue 徽标、主题选项与加载文案）。公开版本已移除该主题：门户只保留“经典蓝”，主题选择器、相关徽标图片和可见游戏文案均已删除，不再分发任何游戏素材；相关游戏名称与徽标的权利仍归其各自权利人所有，本项目与其不存在关联，也未获得其授权或背书。
 
-## 五、其他
+## 五、运行时导入的开源题库内容
+
+能力学院的「开源题库导入」功能**不随本仓库或插件包打包任何第三方题库内容**。生成任务运行时，程序会通过 GitHub API 校验候选仓库的许可证，只从许可证明确属于宽松许可（MIT / Apache-2.0 / BSD / ISC / CC-BY / CC0 / Unlicense / MPL-2.0）的仓库读取 README，并把少量题目整理后存入用户本机的 MongoDB；无许可证、许可证未知或为 AGPL 等不兼容许可的仓库一律跳过。导入的每道题都会在本地记录来源仓库、链接、星标数与许可证标识。
+
+目前已接入的运行时开源题库：
+
+| 仓库 | 用途 | 许可证 | 版权声明 |
+| --- | --- | --- | --- |
+| [lydiahallie/javascript-questions](https://github.com/lydiahallie/javascript-questions) | JavaScript 选择题（题干、选项、答案解析） | MIT | Copyright (c) 2019 Lydia Hallie |
+| [sudheerj/reactjs-interview-questions](https://github.com/sudheerj/reactjs-interview-questions) | React 面试问答（整理为简答题） | MIT | Copyright (c) 2017-Present Sudheer Jonna |
+
+上述内容按 MIT 许可证使用与再分发，完整许可文本与版权声明见 [THIRD_PARTY_LICENSES/runtime-question-banks.txt](THIRD_PARTY_LICENSES/runtime-question-banks.txt)。GitHub Roadmap、开源课程与其他检索到的公开网页仅作为元数据/参考链接或经改写后用于生成提示，不把其正文打包进本仓库；生成结果由用户本机模型输出并由用户自行核对使用范围。
+
+本项目早期版本曾自动导入 `greatfrontend/top-javascript-interview-questions`、`greatfrontend/top-reactjs-interview-questions` 与 `febobo/web-interview` 的问答内容；上线前审计发现这些仓库在 GitHub 上未声明许可证，因此已移除对应的抓取与引用逻辑，并在本地数据库中清除了由这些来源导入的题目。若用户本地仍有其他来源的导入题，请按题目记录的来源仓库自行核对其许可证。
+
+## 六、其他
 
 - 本项目不是 DeepSeek 官方插件；“DeepSeek Harness（DSH）”名称仅用于说明兼容目标。
 - 若你是第三方组件的权利人并认为本仓库的引用或声明有误，请通过 GitHub 仓库 issue 联系，我们会及时更正或移除相关内容。
