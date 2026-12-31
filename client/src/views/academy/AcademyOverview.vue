@@ -83,7 +83,7 @@
           <div class="academy-battle-titlebar">
             <div>
               <h3 class="academy-card-title">岗位能力雷达</h3>
-              <span class="academy-card-sub">按岗位查看真实技能掌握度 · 雷达轴与数值全部来自练习结果</span>
+              <span class="academy-card-sub">按岗位查看技能掌握度 · 同题只取最近一次作答，覆盖题量越少评级越保守</span>
             </div>
             <span class="academy-battle-legend">掌握度范围 0–100</span>
           </div>
@@ -111,10 +111,11 @@
                 <div>
                   <div class="academy-battle-kicker">当前岗位</div>
                   <div class="academy-battle-role-title">{{ activeBattleRole ? activeBattleRole.title : '' }}</div>
-                  <div class="academy-battle-tier">综合掌握度 {{ activeBattleRole ? fmtNumber(activeBattleRole.mastery) : 0 }}%</div>
+                  <div class="academy-battle-tier">综合掌握度 {{ activeBattleRole ? fmtNumber(activeBattleRole.mastery) : 0 }}% <span class="chip" :class="levelTone(activeBattleRole ? activeBattleRole.level : '')" style="margin-left: 6px">{{ levelLabel(activeBattleRole ? activeBattleRole.level : '') }}</span></div>
                 </div>
                 <div class="academy-battle-mini">
                   <span>练习 {{ activeBattleRole ? activeBattleRole.attempts : 0 }} 次</span>
+                  <span>覆盖 {{ activeBattleRole ? activeBattleRole.questions : 0 }} 题</span>
                   <span>正确率 {{ activeBattleRole && activeBattleRole.attempts > 0 ? fmtNumber(activeBattleRole.accuracy) + '%' : '—' }}</span>
                   <span>已练技能 {{ activeBattleRole ? activeBattleRole.practicedSkills : 0 }}/{{ activeBattleRole ? activeBattleRole.skillCount : 0 }}</span>
                 </div>
@@ -129,7 +130,7 @@
                   <div v-for="d in activeBattleSkills" :key="d.name" class="academy-battle-dim">
                     <span :title="d.name">{{ d.name }}</span><strong>{{ fmtNumber(d.mastery) }}%</strong>
                     <div class="academy-battle-dim-bar"><i :style="{ width: d.mastery + '%' }"></i></div>
-                    <small class="academy-battle-dim-meta">作答 {{ d.attempts }} 次</small>
+                    <small class="academy-battle-dim-meta">覆盖 {{ d.questions }} 题 · 练习 {{ d.attempts }} 次</small>
                   </div>
                 </div>
               </div>
@@ -186,7 +187,9 @@
                 />
                 <div class="academy-skill-meta">
                   <span>掌握度 {{ fmtNumber(s.mastery) }}%</span>
-                  <span>作答 {{ s.attempts }} 次 · 正确率 {{ s.attempts > 0 ? fmtNumber(s.accuracy) + '%' : '—' }}</span>
+                  <span>覆盖 {{ s.questions }} 题 · 练习 {{ s.attempts }} 次</span>
+                  <span>正确率 {{ s.questions > 0 ? fmtNumber(s.accuracy) + '%' : '—' }}</span>
+                  <span>置信度 {{ fmtNumber(s.confidence) }}%</span>
                   <span v-if="s.trendText" class="academy-skill-trend">{{ s.trendText }}</span>
                 </div>
               </div>
@@ -385,16 +388,18 @@ const skills = computed(() => {
   return arr.map((raw) => {
     const s = raw && typeof raw === 'object' ? raw : { name: String(raw ?? '') };
     const attempts = num(s.attempts);
+    const questions = num(s.questions, attempts);
     const accuracy = toPercent(s.accuracy);
     const mastery = s.mastery !== undefined && s.mastery !== null ? toPercent(s.mastery) : accuracy;
     return {
       name: s.name || s.skill || '未命名技能',
       attempts,
+      questions,
       correct: num(s.correct),
       accuracy,
       mastery,
       level: s.level,
-      confidence: s.confidence,
+      confidence: num(s.confidence),
       trend: s.trend,
       trendText: trendText(s.trend),
     };
@@ -411,14 +416,18 @@ const battleRoles = computed(() => {
     const r = raw && typeof raw === 'object' ? raw : {};
     const rawSkills = Array.isArray(r.radarSkills) ? r.radarSkills : (Array.isArray(r.topSkills) ? r.topSkills : []);
     const radarSkills = rawSkills.filter((x) => x && x.name).map((x) => ({
-      name: String(x.name), mastery: norm(x.mastery), attempts: num(x.attempts),
+      name: String(x.name), mastery: norm(x.mastery), attempts: num(x.attempts), questions: num(x.questions, num(x.attempts)),
     }));
     return {
       roleId: r.roleId !== undefined && r.roleId !== null ? String(r.roleId) : '',
       title: r.title || roleTitle(roleOptions.value.find((x) => roleIdOf(x) === String(r.roleId))) || '未命名岗位',
       attempts: num(r.attempts),
+      questions: num(r.questions),
       accuracy: norm(r.accuracy),
       mastery: norm(r.mastery),
+      rawMastery: norm(r.rawMastery),
+      level: r.level,
+      confidence: num(r.confidence),
       skillCount: num(r.skillCount) || radarSkills.length,
       practicedSkills: num(r.practicedSkills) || radarSkills.filter((s) => s.attempts > 0).length,
       radarSkills,
@@ -438,6 +447,7 @@ const activeBattleSkills = computed(() => {
     name: s.name,
     mastery: Math.max(0, Math.min(100, Math.round(Number(s.mastery) || 0))),
     attempts: num(s.attempts),
+    questions: num(s.questions, num(s.attempts)),
   }));
 });
 
@@ -457,9 +467,10 @@ const battleOption = computed(() => {
         const lines = [
           '<b>' + name + '</b>',
           '综合掌握度：' + fmtNumber(b.mastery) + '%',
-          '练习 ' + b.attempts + ' 次 · 正确率 ' + (b.attempts > 0 ? fmtNumber(b.accuracy) + '%' : '—'),
+          '综合评级：' + levelLabel(b.level),
+          '覆盖 ' + b.questions + ' 题 · 练习 ' + b.attempts + ' 次 · 正确率 ' + (b.questions > 0 ? fmtNumber(b.accuracy) + '%' : '—'),
         ];
-        for (const s of skills) lines.push(s.name + '：' + fmtNumber(s.mastery) + '%（作答 ' + s.attempts + ' 次）');
+        for (const s of skills) lines.push(s.name + '：' + fmtNumber(s.mastery) + '%（覆盖 ' + s.questions + ' 题 · 练习 ' + s.attempts + ' 次）');
         return lines.join('<br/>');
       },
     },
@@ -592,7 +603,13 @@ const skillOption = computed(() => {
         if (!p) return '';
         const s = topSkills.value.find((x) => x.name === p.name);
         if (!s) return String(p.name ?? '');
-        const lines = [String(p.name), '掌握度 ' + fmtNumber(s.mastery) + '%', '正确率 ' + (s.attempts > 0 ? fmtNumber(s.accuracy) + '%' : '—'), '作答 ' + s.attempts + ' 次'];
+        const lines = [
+          String(p.name),
+          '掌握度 ' + fmtNumber(s.mastery) + '%',
+          '评级 ' + levelLabel(s.level),
+          '覆盖 ' + s.questions + ' 题 · 练习 ' + s.attempts + ' 次',
+          '正确率 ' + (s.questions > 0 ? fmtNumber(s.accuracy) + '%' : '—'),
+        ];
         return lines.join('<br/>');
       },
     },
