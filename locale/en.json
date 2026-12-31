@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Job insight",
-    "description": "Open Job insight from the left sidebar to view career data, manage and save resumes, filter jobs, track applications, verify listings, and run the setup guide. Data stays in the local job database; the service starts with DSH, and Back to chat in the panel toolbar returns to the DSH conversation."
+    "description": "Job-search assistant for DeepSeek Harness: gathers public job listings from public search/page results and Hong Kong Labour Department jobs.gov.hk based on your saved resume, builds a local job database, and provides dashboards, filtering, semantic search, application tracking and manual verification. Not an official enterprise-website API; verify details on the original listing."
   }
 }
