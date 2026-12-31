@@ -127,6 +127,11 @@
         <span v-if="hasScore" class="academy-result-score">得分 {{ scoreText }}</span>
       </div>
 
+      <div v-if="gradingInfo" class="academy-result-block">
+        <div class="academy-result-k">判分方式</div>
+        <div class="academy-pre">{{ gradingInfo }}</div>
+      </div>
+
       <div class="academy-result-block">
         <div class="academy-result-k">你的答案</div>
         <div class="academy-pre">{{ userAnswerText }}</div>
@@ -226,6 +231,7 @@ const props = defineProps({
   lessonId: { type: [String, Number], default: '' },
   phase: { type: String, default: '' },
   scope: { type: String, default: '' },
+  initialAttempt: { type: Object, default: null },
 });
 const emit = defineEmits(['submitted']);
 
@@ -329,6 +335,16 @@ const blankResults = computed(() => {
   }));
 });
 const passedBlankCount = computed(() => blankResults.value.filter((b) => b.correct).length);
+const gradingInfo = computed(() => {
+  const g = result.value && result.value.grading;
+  if (!g || typeof g !== 'object') return '';
+  const provider = String(g.provider || '');
+  const model = String(g.model || '');
+  const label = provider === 'local' ? '本地模型' : (provider === 'deepseek' ? 'DeepSeek API' : (provider === 'rule' ? '规则兜底' : (provider || '模型')));
+  const head = label + (model ? ' · ' + model : '');
+  const reason = String(g.reason || '').trim();
+  return reason ? head + '：' + reason : head;
+});
 
 function initialAnswer(q) {
   if (!q) return '';
@@ -345,16 +361,60 @@ function initialAnswer(q) {
   return '';
 }
 
+function restoredAnswer(q, attempt) {
+  if (!q) return '';
+  const resultData = attempt && attempt.result;
+  const raw = attempt && attempt.userAnswer !== undefined && attempt.userAnswer !== null
+    ? attempt.userAnswer
+    : (resultData && resultData.userAnswer);
+  const pick = raw;
+  if (q.kind === 'multiple') {
+    if (Array.isArray(pick)) return pick.map((x) => String(x));
+    return [];
+  }
+  if (q.kind === 'fillblank') {
+    const n = blankCount.value;
+    const arr = Array.isArray(pick) ? pick.map((x) => String(x == null ? '' : x)) : [];
+    return Array.from({ length: n }, (_, i) => (arr[i] !== undefined ? arr[i] : ''));
+  }
+  if (q.kind === 'truefalse') {
+    const opts = options.value;
+    const trueKey = (opts[0] && opts[0].key) || 'A';
+    const falseKey = (opts[1] && opts[1].key) || 'B';
+    if (pick === true || pick === 1 || pick === '1') return trueKey;
+    if (pick === false || pick === 0 || pick === '0') return falseKey;
+    const s = String(pick === undefined || pick === null ? '' : pick).trim();
+    const low = s.toLowerCase();
+    if (['true', 'a', 't', '正确', '对', '是的', 'yes', 'y'].includes(low)) return trueKey;
+    if (['false', 'b', 'f', '错误', '错', '不是', 'no', 'n'].includes(low)) return falseKey;
+    if (opts.some((o) => String(o.key) === s)) return s;
+    return initialAnswer(q);
+  }
+  if (pick === undefined || pick === null) return initialAnswer(q);
+  if (typeof pick === 'object') return initialAnswer(q);
+  return String(pick);
+}
+
 watch(
-  () => (props.question ? props.question.questionId : undefined),
-  (id) => {
+  () => [
+    props.question ? props.question.questionId : undefined,
+    props.initialAttempt && props.initialAttempt.attemptId ? props.initialAttempt.attemptId : '',
+  ],
+  ([id]) => {
     currentQid = id === undefined || id === null ? '' : String(id);
-    answer.value = initialAnswer(props.question);
-    result.value = null;
     error.value = '';
     submitting.value = false;
-    answerSnapshot.value = '';
     startedAt.value = Date.now();
+    const att = props.initialAttempt;
+    if (att && att.result && typeof att.result === 'object' && !Array.isArray(att.result)) {
+      result.value = att.result;
+      answer.value = restoredAnswer(props.question, att);
+      answerSnapshot.value = att.userAnswer !== undefined && att.userAnswer !== null ? att.userAnswer : '';
+    } else {
+      answer.value = initialAnswer(props.question);
+      result.value = null;
+      answerSnapshot.value = '';
+    }
   },
   { immediate: true }
 );

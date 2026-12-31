@@ -159,6 +159,7 @@
                 :lesson-id="lessonDetail.lessonId !== undefined && lessonDetail.lessonId !== null ? String(lessonDetail.lessonId) : ''"
                 phase="inClass"
                 scope="lesson"
+                :initial-attempt="q.lastAttempt || null"
                 class="academy-exercise-item"
                 @submitted="onExerciseSubmitted"
               />
@@ -177,6 +178,7 @@
                 :lesson-id="lessonDetail.lessonId !== undefined && lessonDetail.lessonId !== null ? String(lessonDetail.lessonId) : ''"
                 phase="afterClass"
                 scope="lesson"
+                :initial-attempt="q.lastAttempt || null"
                 class="academy-exercise-item"
                 @submitted="onExerciseSubmitted"
               />
